@@ -3,7 +3,7 @@ import { ApiError, type Me, api } from './api.ts'
 import DocumentView from './DocumentView.tsx'
 import Inbox from './Inbox.tsx'
 import Login from './Login.tsx'
-import { go, useRoute } from './route.ts'
+import { goInbox, useRoute } from './route.ts'
 
 export default function App() {
   const me = useQuery({ queryKey: ['me'], queryFn: api.me })
@@ -30,7 +30,7 @@ function Shell({ me }: { me: Me }) {
           href="#"
           onClick={(e) => {
             e.preventDefault()
-            go({ name: 'inbox' })
+            goInbox(true)
           }}
         >
           Justif
@@ -41,7 +41,7 @@ function Shell({ me }: { me: Me }) {
         </button>
       </header>
       <main className={route.name === 'document' ? 'content wide' : 'content'}>
-        {route.name === 'document' ? <DocumentView id={route.id} /> : <Inbox />}
+        {route.name === 'document' ? <DocumentView id={route.id} /> : <Inbox filters={route.filters} />}
       </main>
     </div>
   )

@@ -41,6 +41,8 @@ export interface DocumentSummary {
   date: string | null
   total: string | null
   currency: string | null
+  doc_type: string | null
+  category: string | null
   to_check: number
   has_thumbnail: boolean
 }

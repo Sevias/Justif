@@ -1,12 +1,21 @@
 import { useSyncExternalStore } from 'react'
+import { type Filters, filtersToQuery, parseFilters } from './filters.ts'
 
-/** Minimal hash router: "#/doc/<id>" opens a document, anything else is the inbox. */
-export type Route = { name: 'inbox' } | { name: 'document'; id: string }
+/**
+ * Minimal hash router. "#/doc/<id>" opens a document; anything else is the inbox,
+ * whose filters live in the query part ("#/?type=receipt&month=2026-11&view=cards")
+ * so a view can be bookmarked, reloaded, and found again after opening a document.
+ */
+export type Route = { name: 'inbox'; filters: Filters } | { name: 'document'; id: string }
 
 function parse(hash: string): Route {
   const m = /^#\/doc\/([\w-]+)$/.exec(hash)
-  return m ? { name: 'document', id: m[1] } : { name: 'inbox' }
+  if (m) return { name: 'document', id: m[1] }
+  const q = hash.indexOf('?')
+  return { name: 'inbox', filters: parseFilters(q >= 0 ? hash.slice(q + 1) : '') }
 }
+
+let lastInboxHash = ''
 
 function subscribe(cb: () => void) {
   window.addEventListener('hashchange', cb)
@@ -18,8 +27,20 @@ export function useRoute(): Route {
   return parse(hash)
 }
 
-export function go(route: Route) {
-  window.location.hash = route.name === 'document' ? `#/doc/${route.id}` : ''
+export function openDocument(id: string) {
+  if (!window.location.hash.startsWith('#/doc/')) lastInboxHash = window.location.hash
+  window.location.hash = `#/doc/${id}`
+}
+
+/** Back to the inbox, with the filters it had when a document was opened. */
+export function goInbox(reset = false) {
+  window.location.hash = reset ? '#/' : lastInboxHash || '#/'
+}
+
+/** Replace the current filters (no new history entry per keystroke or click). */
+export function setFilters(filters: Filters) {
+  const query = filtersToQuery(filters)
+  window.location.replace(query ? `#/?${query}` : '#/')
 }
 
 export const PROCESSING = new Set(['uploaded', 'processing'])

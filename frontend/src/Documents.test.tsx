@@ -16,6 +16,8 @@ const DOC: DocumentDetail = {
   date: '2026-11-03',
   total: '35.14',
   currency: 'EUR',
+  doc_type: 'receipt',
+  category: 'fuel',
   to_check: 2,
   has_thumbnail: true,
   error: null,
@@ -66,6 +68,7 @@ describe('documents', () => {
         return json(201, [{ id: 'd1', original_filename: 'ticket.jpg', duplicate: false }])
       }
       if (url.endsWith('/documents')) return json(200, uploaded ? [DOC] : [])
+      if (url.endsWith('/documents/options')) return json(200, OPTIONS)
       return json(404, {})
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -76,7 +79,7 @@ describe('documents', () => {
     await userEvent.upload(screen.getByTestId('file-input'), file)
 
     expect(await screen.findByText('Q8-STATION')).toBeInTheDocument()
-    expect(screen.getByText(/2 champ\(s\) à vérifier/)).toBeInTheDocument()
+    expect(screen.getByText('À vérifier · 2')).toBeInTheDocument()
     const [, init] = fetchMock.mock.calls.find(([, i]) => i?.method === 'POST')!
     expect(init!.body).toBeInstanceOf(FormData)
     expect((init!.body as FormData).getAll('files')).toHaveLength(1)

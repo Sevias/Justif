@@ -1,0 +1,142 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import App from './App.tsx'
+import type { DocumentSummary } from './api.ts'
+
+const ME = { email: 'moi@example.com', role: 'owner', organization: { id: '1', name: 'Lalulu', country: 'LU' } }
+
+function doc(id: string, supplier: string, date: string | null, doc_type: string, category: string | null): DocumentSummary {
+  return {
+    id,
+    status: 'needs_review',
+    original_filename: `${id}.jpg`,
+    created_at: '2026-12-01T10:00:00Z',
+    supplier_name: supplier,
+    date,
+    total: '10.00',
+    currency: 'EUR',
+    doc_type,
+    category,
+    to_check: 0,
+    has_thumbnail: false,
+  }
+}
+
+const DOCS = [
+  doc('d1', 'Q8 Leudelange', '2026-11-18', 'receipt', 'fuel'),
+  doc('d2', 'Coworkly', '2026-11-01', 'invoice', 'rent_office'),
+  doc('d3', 'La Tradizione', '2026-10-14', 'receipt', 'restaurant'),
+  doc('d4', 'Ticket flou', null, 'receipt', null),
+]
+
+const OPTIONS = {
+  doc_types: [
+    { value: 'receipt', label: 'Ticket', hint: null },
+    { value: 'invoice', label: 'Facture', hint: null },
+  ],
+  payment_methods: [],
+  categories: [
+    { value: 'fuel', label: 'Carburant', hint: '61' },
+    { value: 'restaurant', label: 'Restaurant / repas', hint: '62' },
+    { value: 'rent_office', label: 'Loyer / bureau', hint: '61' },
+  ],
+}
+
+function json(body: unknown) {
+  return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+}
+
+function renderApp() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <App />
+    </QueryClientProvider>,
+  )
+}
+
+const names = () => screen.queryAllByRole('link', { name: /Q8|Coworkly|Tradizione|flou/ }).map((a) => a.textContent)
+
+beforeEach(() => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) => {
+      if (url.endsWith('/auth/me')) return json(ME)
+      if (url.endsWith('/documents/options')) return json(OPTIONS)
+      if (url.endsWith('/documents')) return json(DOCS)
+      if (url.includes('/documents/')) return json({ ...DOCS[0], error: null, fields: {}, vat_lines: [], pages: [] })
+      return json({})
+    }),
+  )
+})
+
+afterEach(() => {
+  window.location.hash = ''
+})
+
+describe('inbox filters', () => {
+  it('shows date, type and category chips on each document', async () => {
+    renderApp()
+    const row = (await screen.findByRole('link', { name: 'Q8 Leudelange' })).closest('li')!
+    expect(within(row).getByRole('button', { name: /18\/11\/2026/ })).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: 'Ticket' })).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: 'Carburant' })).toBeInTheDocument()
+    const blurry = screen.getByRole('link', { name: 'Ticket flou' }).closest('li')!
+    expect(within(blurry).getByRole('button', { name: /Sans date/ })).toBeInTheDocument()
+    expect(within(blurry).getByRole('button', { name: 'Non classé' })).toBeInTheDocument()
+  })
+
+  it('filters from a menu, with counts, and keeps the filter in the URL', async () => {
+    renderApp()
+    await screen.findByRole('link', { name: 'Coworkly' })
+    await userEvent.click(screen.getByRole('button', { name: 'Type' }))
+    const menu = screen.getByRole('group', { name: 'Type' })
+    expect(within(menu).getByRole('checkbox', { name: /^Ticket/ }).closest('label')).toHaveTextContent('Ticket3')
+    await userEvent.click(within(menu).getByRole('checkbox', { name: /^Facture/ }))
+    expect(names()).toEqual(['Coworkly'])
+    expect(window.location.hash).toBe('#/?type=invoice')
+    expect(screen.getByRole('status')).toHaveTextContent('1 justificatif')
+  })
+
+  it('clicking a chip filters on its value; removing the filter shows everything again', async () => {
+    renderApp()
+    const row = (await screen.findByRole('link', { name: 'La Tradizione' })).closest('li')!
+    await userEvent.click(within(row).getByRole('button', { name: /14\/10\/2026/ }))
+    expect(window.location.hash).toBe('#/?month=2026-10')
+    expect(names()).toEqual(['La Tradizione'])
+    await userEvent.click(screen.getByRole('button', { name: 'Retirer le filtre octobre 2026' }))
+    expect(names()).toHaveLength(4)
+    expect(window.location.hash).toBe('#/')
+  })
+
+  it('restores filters and view from the URL, cards grouped by month', async () => {
+    window.location.hash = '#/?type=receipt&view=cards'
+    renderApp()
+    await screen.findByRole('link', { name: 'Q8 Leudelange' })
+    const groups = screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))
+    expect(groups).toEqual(['novembre 2026', 'octobre 2026', 'Sans date'])
+    expect(names()).toEqual(['Q8 Leudelange', 'La Tradizione', 'Ticket flou'])
+    expect(screen.getByRole('button', { name: 'Cartes' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(screen.getByRole('button', { name: 'Liste' }))
+    expect(window.location.hash).toBe('#/?type=receipt')
+  })
+
+  it('searches by supplier, accents ignored', async () => {
+    renderApp()
+    await screen.findByRole('link', { name: 'Coworkly' })
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Rechercher' }), 'trädizione')
+    expect(names()).toEqual(['La Tradizione'])
+  })
+
+  it('comes back to the same filtered view after opening a document', async () => {
+    window.location.hash = '#/?cat=fuel'
+    renderApp()
+    await userEvent.click(await screen.findByRole('link', { name: 'Q8 Leudelange' }))
+    expect(window.location.hash).toBe('#/doc/d1')
+    await userEvent.click(await screen.findByRole('button', { name: '← Boîte de réception' }))
+    expect(window.location.hash).toBe('#/?cat=fuel')
+    expect(await screen.findByRole('link', { name: 'Q8 Leudelange' })).toBeInTheDocument()
+  })
+})

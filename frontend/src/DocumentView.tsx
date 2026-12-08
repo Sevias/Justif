@@ -11,7 +11,7 @@ import {
   pageUrl,
 } from './api.ts'
 import ConfidencePill from './Confidence.tsx'
-import { PROCESSING, STATUS_LABELS, formatAmount, go } from './route.ts'
+import { PROCESSING, STATUS_LABELS, formatAmount, goInbox } from './route.ts'
 
 type FieldName =
   | 'supplier_name'
@@ -53,7 +53,7 @@ export default function DocumentView({ id }: { id: string }) {
   return (
     <>
       <p>
-        <button className="link" onClick={() => go({ name: 'inbox' })}>
+        <button className="link" onClick={() => goInbox()}>
           ← Boîte de réception
         </button>
       </p>
@@ -102,7 +102,7 @@ function Review({ doc }: { doc: DocumentDetail }) {
     onSuccess: (updated, validate) => {
       refresh(updated)
       setSaved(true)
-      if (validate) go({ name: 'inbox' })
+      if (validate) goInbox()
     },
   })
   const reprocess = useMutation({
@@ -113,7 +113,7 @@ function Review({ doc }: { doc: DocumentDetail }) {
     mutationFn: () => api.remove(doc.id),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['documents'] })
-      go({ name: 'inbox' })
+      goInbox()
     },
   })
 

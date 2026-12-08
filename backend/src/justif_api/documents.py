@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from justif_api import storage
 from justif_api.auth import Authenticated, DbSession
@@ -84,6 +84,8 @@ class DocumentOut(BaseModel):
     date: str | None = None
     total: str | None = None
     currency: str | None = None
+    doc_type: str | None = None
+    category: str | None = None
     to_check: int = 0  # fields below the "safe" threshold
     has_thumbnail: bool = False
 
@@ -133,6 +135,8 @@ def _summary(doc: Document) -> DocumentOut:
         date=f["date"].value if "date" in f else None,
         total=f["total"].value if "total" in f else None,
         currency=f["currency"].value if "currency" in f else None,
+        doc_type=f["doc_type"].value if "doc_type" in f else None,
+        category=f["category"].value if "category" in f else None,
         to_check=sum(1 for x in doc.fields if x.confidence < SAFE),
         has_thumbnail=bool(doc.pages),
     )
@@ -199,8 +203,9 @@ def list_documents(current: Authenticated, db: DbSession) -> list[DocumentOut]:
     rows = db.scalars(
         select(Document)
         .where(Document.organization_id == current.organization.id)
+        .options(selectinload(Document.fields), selectinload(Document.pages))
         .order_by(Document.created_at.desc())
-        .limit(200)
+        .limit(2000)  # filtered in the browser; paginate when an organization outgrows this
     )
     return [_summary(d) for d in rows]
 
