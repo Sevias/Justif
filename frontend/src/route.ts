@@ -22,6 +22,12 @@ function subscribe(cb: () => void) {
   return () => window.removeEventListener('hashchange', cb)
 }
 
+/** Filters of the inbox the current document was opened from. */
+export function inboxFilters(): Filters {
+  const q = lastInboxHash.indexOf('?')
+  return parseFilters(q >= 0 ? lastInboxHash.slice(q + 1) : '')
+}
+
 export function useRoute(): Route {
   const hash = useSyncExternalStore(subscribe, () => window.location.hash)
   return parse(hash)

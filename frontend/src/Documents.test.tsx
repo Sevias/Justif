@@ -104,6 +104,8 @@ describe('documents', () => {
     const head = (label: string) => screen.getByText(label, { selector: 'label' }).parentElement!
     expect(within(head('Fournisseur')).getByText(/Douteux/)).toBeInTheDocument()
     expect(within(head('Total TTC')).getByText(/Sûr/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('N° TVA fournisseur')).not.toBeInTheDocument() // details folded: nothing doubtful
+    await userEvent.click(screen.getByRole('button', { name: /Détails/ }))
     expect(within(head('N° TVA fournisseur')).getByText('Non trouvé')).toBeInTheDocument()
     expect(within(head('Catégorie')).getByText(/À vérifier/)).toBeInTheDocument()
 
@@ -112,12 +114,64 @@ describe('documents', () => {
     expect(within(head('Fournisseur')).getByText('Saisi')).toBeInTheDocument()
     await userEvent.selectOptions(screen.getByLabelText('Catégorie'), 'restaurant')
     await userEvent.click(screen.getByRole('button', { name: 'Valider' }))
+    // Only document waiting: back to the inbox.
+    await vi.waitFor(() => expect(window.location.hash).toBe('#/'))
 
     const patch = fetchMock.mock.calls.find(([, i]) => i?.method === 'PATCH')!
     expect(JSON.parse(patch[1]!.body as string)).toEqual({
       fields: { supplier_name: 'Q8 Leudelange', category: 'restaurant' },
       validate: true,
     })
+  })
+
+  it('outlines the zones read on the image; a click edits the field', async () => {
+    window.location.hash = '#/doc/d1'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url.endsWith('/auth/me')) return json(200, ME)
+        if (url.endsWith('/documents/options')) return json(200, OPTIONS)
+        if (url.endsWith('/documents/d1')) return json(200, DOC)
+        return json(404, {})
+      }),
+    )
+    renderApp()
+    const zone = await screen.findByRole('button', { name: 'Modifier : Fournisseur' })
+    expect(zone).toHaveClass('zone', 'doubt')
+    expect(screen.getByRole('button', { name: 'Modifier : Total' })).toHaveClass('safe')
+    await userEvent.click(zone)
+    expect(screen.getByLabelText('Fournisseur')).toHaveFocus()
+    expect(zone).toHaveClass('active')
+    await userEvent.click(screen.getByRole('button', { name: 'Zones' }))
+    expect(screen.queryByRole('button', { name: 'Modifier : Total' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Modifier : Fournisseur' })).toBeInTheDocument() // the active one stays
+  })
+
+  it('validates and moves on to the next document to check', async () => {
+    window.location.hash = '#/doc/d1'
+    const d2 = {
+      ...DOC,
+      id: 'd2',
+      supplier_name: 'Coworkly',
+      fields: { ...DOC.fields, supplier_name: { ...DOC.fields.supplier_name!, value: 'Coworkly' } },
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.endsWith('/auth/me')) return json(200, ME)
+        if (url.endsWith('/documents/options')) return json(200, OPTIONS)
+        if (url.endsWith('/documents/d1') && init?.method === 'PATCH') return json(200, { ...DOC, status: 'validated' })
+        if (url.endsWith('/documents/d1')) return json(200, DOC)
+        if (url.endsWith('/documents/d2')) return json(200, d2)
+        if (url.endsWith('/documents')) return json(200, [DOC, d2])
+        return json(404, {})
+      }),
+    )
+    renderApp()
+    expect(await screen.findByText('À vérifier · 1 sur 2')).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: 'Valider et suivant →' }))
+    await vi.waitFor(() => expect(window.location.hash).toBe('#/doc/d2'))
+    expect(await screen.findByRole('heading', { name: 'Coworkly' })).toBeInTheDocument()
   })
 
   it('switches between the cleaned image and the original photo', async () => {

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   type Box,
   type DocumentDetail,
+  type DocumentSummary,
   type ExtractedField,
   type Option,
   type Options,
@@ -12,7 +13,9 @@ import {
   pdfUrl,
 } from './api.ts'
 import ConfidencePill from './Confidence.tsx'
-import { PROCESSING, STATUS_LABELS, formatAmount, goInbox } from './route.ts'
+import { confidenceLevel } from './confidenceLevel.ts'
+import { matches } from './filters.ts'
+import { PROCESSING, STATUS_LABELS, formatAmount, formatDate, goInbox, inboxFilters, openDocument } from './route.ts'
 
 type FieldName =
   | 'supplier_name'
@@ -28,21 +31,39 @@ type FieldName =
 interface FieldSpec {
   name: FieldName
   label: string
+  short: string // tag on the image
   input: 'text' | 'date' | 'amount' | 'select'
   options?: keyof Options
+  main?: boolean // shown in "L'essentiel", the others under "Détails"
 }
 
 const FIELDS: FieldSpec[] = [
-  { name: 'supplier_name', label: 'Fournisseur', input: 'text' },
-  { name: 'date', label: 'Date', input: 'date' },
-  { name: 'total', label: 'Total TTC', input: 'amount' },
-  { name: 'category', label: 'Catégorie', input: 'select', options: 'categories' },
-  { name: 'supplier_vat', label: 'N° TVA fournisseur', input: 'text' },
-  { name: 'doc_number', label: 'N° de pièce', input: 'text' },
-  { name: 'doc_type', label: 'Type', input: 'select', options: 'doc_types' },
-  { name: 'payment_method', label: 'Paiement', input: 'select', options: 'payment_methods' },
-  { name: 'currency', label: 'Devise', input: 'text' },
+  { name: 'supplier_name', label: 'Fournisseur', short: 'Fournisseur', input: 'text', main: true },
+  { name: 'date', label: 'Date', short: 'Date', input: 'date', main: true },
+  { name: 'total', label: 'Total TTC', short: 'Total', input: 'amount', main: true },
+  { name: 'category', label: 'Catégorie', short: 'Catégorie', input: 'select', options: 'categories', main: true },
+  { name: 'supplier_vat', label: 'N° TVA fournisseur', short: 'N° TVA', input: 'text' },
+  { name: 'doc_number', label: 'N° de pièce', short: 'N° pièce', input: 'text' },
+  { name: 'doc_type', label: 'Type', short: 'Type', input: 'select', options: 'doc_types' },
+  { name: 'payment_method', label: 'Paiement', short: 'Paiement', input: 'select', options: 'payment_methods' },
+  { name: 'currency', label: 'Devise', short: 'Devise', input: 'text' },
 ]
+
+const ZOOMS = [1, 1.5, 2, 3]
+const SOURCES: Record<string, string> = { upload: 'ajout manuel', email: 'mail' }
+
+type FieldInfo = Pick<ExtractedField, 'value' | 'confidence' | 'method'> | undefined
+
+/** A zone read on the image: a field or a VAT line, with its input to focus. */
+interface Zone {
+  key: string
+  label: string
+  inputId: string
+  page: number
+  box: Box
+  level: string
+  detail: boolean
+}
 
 export default function DocumentView({ id }: { id: string }) {
   const doc = useQuery({
@@ -50,14 +71,39 @@ export default function DocumentView({ id }: { id: string }) {
     queryFn: () => api.document(id),
     refetchInterval: (q) => (q.state.data && PROCESSING.has(q.state.data.status) ? 1500 : false),
   })
+  const queue = useReviewQueue(id)
 
   return (
-    <>
-      <p>
+    <div className="review-screen">
+      <div className="review-nav">
         <button className="link" onClick={() => goInbox()}>
           ← Boîte de réception
         </button>
-      </p>
+        <span className="spacer" />
+        {queue.total > 0 && (
+          <span className="muted">
+            À vérifier · {queue.position ? `${queue.position} sur ${queue.total}` : queue.total}
+          </span>
+        )}
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Justificatif précédent"
+          disabled={!queue.prev}
+          onClick={() => queue.prev && openDocument(queue.prev)}
+        >
+          ‹
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Justificatif suivant"
+          disabled={!queue.next}
+          onClick={() => queue.next && openDocument(queue.next)}
+        >
+          ›
+        </button>
+      </div>
       {doc.isPending && <p className="muted">Chargement…</p>}
       {doc.error && <p className="error">{doc.error.message}</p>}
       {doc.data && PROCESSING.has(doc.data.status) && (
@@ -67,30 +113,111 @@ export default function DocumentView({ id }: { id: string }) {
         </div>
       )}
       {doc.data && !PROCESSING.has(doc.data.status) && (
-        <Review key={`${doc.data.id}-${doc.data.status}`} doc={doc.data} />
+        <Review key={`${doc.data.id}-${doc.data.status}`} doc={doc.data} queue={queue} />
       )}
-    </>
+    </div>
   )
 }
 
-function Review({ doc }: { doc: DocumentDetail }) {
+interface Queue {
+  total: number
+  position: number | null
+  prev: string | null
+  next: string | null
+}
+
+/** Documents still to check, in the order and with the filters of the inbox. */
+function useReviewQueue(id: string): Queue {
+  const list = useQuery({ queryKey: ['documents'], queryFn: api.documents })
+  return useMemo(() => {
+    const filters = inboxFilters()
+    const todo = (list.data ?? []).filter(
+      (d: DocumentSummary) => (d.status === 'needs_review' && matches(d, filters)) || d.id === id,
+    )
+    const i = todo.findIndex((d) => d.id === id)
+    const others = todo.filter((d) => d.id !== id && d.status === 'needs_review')
+    const isTodo = i >= 0 && todo[i].status === 'needs_review'
+    return {
+      total: others.length + (isTodo ? 1 : 0),
+      position: isTodo ? todo.slice(0, i + 1).filter((d) => d.status === 'needs_review').length : null,
+      prev: i > 0 ? todo[i - 1].id : null,
+      // After the last one, go back to the first one still waiting.
+      next: (i >= 0 ? todo.slice(i + 1).find((d) => d.status === 'needs_review')?.id : null) ?? others[0]?.id ?? null,
+    }
+  }, [list.data, id])
+}
+
+function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
   const queryClient = useQueryClient()
   const options = useQuery({ queryKey: ['options'], queryFn: api.options, staleTime: Infinity })
   const initial = useMemo(() => valuesOf(doc), [doc])
   const [values, setValues] = useState(initial)
   const [vatLines, setVatLines] = useState<VatLine[]>(doc.vat_lines)
-  const [focusState, setFocusState] = useState<{ page: number; box: Box } | null>(null)
+  const [active, setActive] = useState<string | null>(null)
   const [page, setPage] = useState(0)
-  const setFocus = (box: Box | null, pageIndex?: number | null) => {
-    if (box === null) return setFocusState(null)
-    const p = pageIndex ?? 0
-    setPage(p)
-    setFocusState({ page: p, box })
-  }
-  const focus = focusState && focusState.page === page ? focusState.box : null
-  const isPdf = doc.content_type === 'application/pdf'
+  const [zoom, setZoom] = useState(0)
+  const [showZones, setShowZones] = useState(true)
   const [saved, setSaved] = useState(false)
   const [showOriginal, setShowOriginal] = useState(false)
+  const isPdf = doc.content_type === 'application/pdf'
+
+  const fieldInfo = (name: FieldName): FieldInfo =>
+    values[name] === initial[name] ? doc.fields[name] : edited(values[name])
+  const detailsToCheck = FIELDS.filter((f) => !f.main && needsCheck(fieldInfo(f.name))).length
+  const [detailsOpen, setDetailsOpen] = useState(() => detailsToCheck > 0)
+  const toCheck = FIELDS.filter((f) => needsCheck(fieldInfo(f.name))).length
+
+  const zones: Zone[] = [
+    ...FIELDS.flatMap((spec) => {
+      const f = doc.fields[spec.name]
+      if (!f?.bbox) return []
+      return [
+        {
+          key: spec.name,
+          label: spec.short,
+          inputId: `field-${spec.name}`,
+          page: f.page_index ?? 0,
+          box: f.bbox,
+          level: confidenceLevel(fieldInfo(spec.name)).key,
+          detail: !spec.main,
+        },
+      ]
+    }),
+    ...vatLines.flatMap((l, i) =>
+      l.bbox
+        ? [
+            {
+              key: `vat-${i}`,
+              label: vatLines.length > 1 ? `TVA ${i + 1}` : 'TVA',
+              inputId: `vat-${i}-base`,
+              page: l.page_index ?? 0,
+              box: l.bbox,
+              level: confidenceLevel(vatInfo(l)).key,
+              detail: false,
+            },
+          ]
+        : [],
+    ),
+  ]
+  // Clicking a zone focuses its input; a detail field may first need its section opened.
+  const pendingFocus = useRef<string | null>(null)
+  useEffect(() => {
+    if (pendingFocus.current) {
+      document.getElementById(pendingFocus.current)?.focus()
+      pendingFocus.current = null
+    }
+  })
+  const pickZone = (z: Zone) => {
+    const input = document.getElementById(z.inputId)
+    if (input) return input.focus()
+    pendingFocus.current = z.inputId
+    setDetailsOpen(true)
+  }
+  const focusOn = (key: string) => {
+    setActive(key)
+    const z = zones.find((x) => x.key === key)
+    if (z) setPage(z.page)
+  }
 
   const changedFields = Object.fromEntries(
     Object.entries(values).filter(([k, v]) => v !== initial[k as FieldName]),
@@ -98,10 +225,6 @@ function Review({ doc }: { doc: DocumentDetail }) {
   const vatChanged = JSON.stringify(vatLines.map(stripLine)) !== JSON.stringify(doc.vat_lines.map(stripLine))
   const dirty = Object.keys(changedFields).length > 0 || vatChanged
 
-  const refresh = (updated: DocumentDetail) => {
-    queryClient.setQueryData(['document', doc.id], updated)
-    void queryClient.invalidateQueries({ queryKey: ['documents'] })
-  }
   const save = useMutation({
     mutationFn: (validate: boolean) =>
       api.update(doc.id, {
@@ -110,9 +233,13 @@ function Review({ doc }: { doc: DocumentDetail }) {
         validate,
       }),
     onSuccess: (updated, validate) => {
-      refresh(updated)
+      queryClient.setQueryData(['document', doc.id], updated)
+      void queryClient.invalidateQueries({ queryKey: ['documents'] })
       setSaved(true)
-      if (validate) goInbox()
+      if (validate) {
+        if (queue.next) openDocument(queue.next)
+        else goInbox()
+      }
     },
   })
   const reprocess = useMutation({
@@ -123,22 +250,66 @@ function Review({ doc }: { doc: DocumentDetail }) {
     mutationFn: () => api.remove(doc.id),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['documents'] })
-      goInbox()
+      if (queue.next) openDocument(queue.next)
+      else goInbox()
     },
   })
+
+  // J / K: next / previous document, when not typing in a field.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      if (e.ctrlKey || e.metaKey || e.altKey || t?.closest('input, select, textarea, [contenteditable]')) return
+      const target = e.key === 'j' ? queue.next : e.key === 'k' ? queue.prev : null
+      if (target) openDocument(target)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [queue.next, queue.prev])
 
   const total = values.total ? Number(values.total.replace(',', '.')) : null
   const vatSum = vatLines.reduce((s, l) => s + Number(l.base ?? 0) + Number(l.vat ?? 0), 0)
   const gap = total !== null && vatLines.length > 0 ? Math.round((total - vatSum) * 100) / 100 : 0
 
+  const fieldInput = (spec: FieldSpec) => (
+    <FieldInput
+      key={spec.name}
+      spec={spec}
+      value={values[spec.name] ?? ''}
+      field={fieldInfo(spec.name)}
+      options={spec.options ? options.data?.[spec.options] : undefined}
+      onChange={(v) => {
+        setSaved(false)
+        setValues((prev) => ({ ...prev, [spec.name]: v === '' ? null : v }))
+      }}
+      onFocus={() => focusOn(spec.name)}
+    />
+  )
+  const receivedOn = formatDate(doc.created_at.slice(0, 10))
+  const received = [
+    receivedOn && `reçu le ${receivedOn}`,
+    isPdf ? 'PDF' : 'photo',
+    doc.source && SOURCES[doc.source] ? `par ${SOURCES[doc.source]}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
   return (
-    <div className="review">
+    <form
+      className="review"
+      onSubmit={(e) => {
+        e.preventDefault()
+        save.mutate(true)
+      }}
+    >
       <section className="viewer card" aria-label="Image du justificatif">
         {doc.pages.length > 0 ? (
           <>
             <div className="viewer-bar">
               {isPdf ? (
-                <span className="muted">PDF · {doc.pages.length} page{doc.pages.length > 1 ? 's' : ''}</span>
+                <span className="muted">
+                  PDF · {doc.pages.length} page{doc.pages.length > 1 ? 's' : ''}
+                </span>
               ) : (
                 <div className="toggle" role="group" aria-label="Version de l’image">
                   <button type="button" aria-pressed={!showOriginal} onClick={() => setShowOriginal(false)}>
@@ -164,16 +335,58 @@ function Review({ doc }: { doc: DocumentDetail }) {
                   ))}
                 </div>
               )}
-              <a className="download" href={isPdf ? pdfUrl(doc.id) : pageUrl(doc.id, 'archive', page)} download>
-                {isPdf ? 'Télécharger le PDF' : 'Télécharger'}
+              <span className="spacer" />
+              <button
+                type="button"
+                className="icon-btn text"
+                aria-pressed={showZones}
+                title="Afficher les zones lues"
+                onClick={() => setShowZones(!showZones)}
+              >
+                Zones
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Dézoomer"
+                disabled={zoom === 0}
+                onClick={() => setZoom(zoom - 1)}
+              >
+                −
+              </button>
+              <span className="zoom-level">{Math.round(ZOOMS[zoom] * 100)} %</span>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Zoomer"
+                disabled={zoom === ZOOMS.length - 1}
+                onClick={() => setZoom(zoom + 1)}
+              >
+                +
+              </button>
+              <a
+                className="icon-btn"
+                href={isPdf ? pdfUrl(doc.id) : pageUrl(doc.id, 'archive', page)}
+                download
+                aria-label={isPdf ? 'Télécharger le PDF' : 'Télécharger'}
+                title={isPdf ? 'Télécharger le PDF' : 'Télécharger l’image nettoyée'}
+              >
+                ↓
               </a>
             </div>
-            <div className="page">
-              <img
-                src={pageUrl(doc.id, showOriginal && !isPdf ? 'original' : 'display', page)}
-                alt={doc.original_filename ?? 'Justificatif'}
-              />
-              {focus && (isPdf || !showOriginal) && <Highlight box={focus} />}
+            <div className="page-scroll">
+              <div className="page" style={{ width: `${ZOOMS[zoom] * 100}%` }}>
+                <img
+                  src={pageUrl(doc.id, showOriginal && !isPdf ? 'original' : 'display', page)}
+                  alt={doc.original_filename ?? 'Justificatif'}
+                />
+                {(isPdf || !showOriginal) &&
+                  zones
+                    .filter((z) => z.page === page && (showZones || z.key === active))
+                    .map((z) => (
+                      <ZoneMark key={z.key} zone={z} active={z.key === active} onPick={() => pickZone(z)} />
+                    ))}
+              </div>
             </div>
           </>
         ) : (
@@ -181,79 +394,102 @@ function Review({ doc }: { doc: DocumentDetail }) {
         )}
       </section>
 
-      <form
-        className="fields card"
-        onSubmit={(e) => {
-          e.preventDefault()
-          save.mutate(true)
-        }}
-      >
-        <div className="review-head">
-          <h2>{values.supplier_name || doc.original_filename || 'Justificatif'}</h2>
-          <span className={`badge ${doc.status}`}>{STATUS_LABELS[doc.status] ?? doc.status}</span>
+      <div className="fields">
+        <div className="card review-head">
+          <div className="review-title">
+            <h2>{values.supplier_name || doc.original_filename || 'Justificatif'}</h2>
+            <span className={`badge ${doc.status}`}>{STATUS_LABELS[doc.status] ?? doc.status}</span>
+          </div>
+          <p className="muted">
+            {toCheck > 0 ? `${toCheck} champ${toCheck > 1 ? 's' : ''} à vérifier` : 'Tout semble bon'} · {received}
+          </p>
+          {doc.source === 'email' && doc.source_detail && <p className="muted small">{doc.source_detail}</p>}
+          {doc.status === 'failed' && (
+            <p className="error" role="alert">
+              {doc.error ?? 'La lecture a échoué.'}
+            </p>
+          )}
+          {doc.status !== 'failed' && doc.error && <p className="warning">{doc.error}</p>}
         </div>
-        {doc.status === 'failed' && (
-          <p className="error" role="alert">
-            {doc.error ?? 'La lecture a échoué.'}
-          </p>
-        )}
 
-        {FIELDS.map((spec) => (
-          <FieldInput
-            key={spec.name}
-            spec={spec}
-            value={values[spec.name] ?? ''}
-            field={values[spec.name] === initial[spec.name] ? doc.fields[spec.name] : edited(values[spec.name])}
-            options={spec.options ? options.data?.[spec.options] : undefined}
-            onChange={(v) => {
+        <section className="card group" aria-labelledby="essentials">
+          <h3 id="essentials">L’essentiel</h3>
+          <div className="field-grid">{FIELDS.filter((f) => f.main).map(fieldInput)}</div>
+        </section>
+
+        <section className="card group" aria-labelledby="vat-title">
+          <div className="group-head">
+            <h3 id="vat-title">TVA</h3>
+            {vatLines.length > 0 && gap === 0 && <span className="check-ok">✓ Base + TVA = total</span>}
+          </div>
+          <VatTable
+            lines={vatLines}
+            onChange={(lines) => {
               setSaved(false)
-              setValues((prev) => ({ ...prev, [spec.name]: v === '' ? null : v }))
+              setVatLines(lines)
             }}
-            onFocus={() => setFocus(doc.fields[spec.name]?.bbox ?? null, doc.fields[spec.name]?.page_index)}
+            onFocus={(i) => focusOn(`vat-${i}`)}
           />
-        ))}
+          {gap !== 0 && (
+            <p className="warning" role="status">
+              Les lignes de TVA ne correspondent pas au total : écart de {formatAmount(String(gap))}.
+            </p>
+          )}
+        </section>
 
-        <VatTable
-          lines={vatLines}
-          onChange={(lines) => {
-            setSaved(false)
-            setVatLines(lines)
-          }}
-          onFocus={setFocus}
-        />
-        {gap !== 0 && (
-          <p className="warning" role="status">
-            Les lignes de TVA ne correspondent pas au total : écart de {formatAmount(String(gap))}.
-          </p>
-        )}
-
-        {save.error && <p className="error" role="alert">{save.error.message}</p>}
-        {saved && !dirty && !save.isPending && <p className="muted" role="status">Enregistré.</p>}
-
-        <div className="actions">
-          <button type="submit" disabled={save.isPending}>
-            Valider
-          </button>
-          <button type="button" className="secondary" disabled={!dirty || save.isPending} onClick={() => save.mutate(false)}>
-            Enregistrer
-          </button>
-          <span className="spacer" />
-          <button type="button" className="link" disabled={reprocess.isPending} onClick={() => reprocess.mutate()}>
-            Relire
-          </button>
+        <section className="card group details">
           <button
             type="button"
-            className="link danger"
-            disabled={remove.isPending}
-            onClick={() => {
-              if (window.confirm('Supprimer ce justificatif ? L’original sera effacé.')) remove.mutate()
-            }}
+            className="details-toggle"
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen(!detailsOpen)}
           >
-            Supprimer
+            <h3>Détails</h3>
+            <span className="muted">
+              {detailsToCheck > 0 ? `${detailsToCheck} à vérifier` : 'N° TVA, pièce, type, paiement, devise'}
+            </span>
+            <span aria-hidden="true">{detailsOpen ? '▴' : '▾'}</span>
           </button>
-        </div>
-      </form>
-    </div>
+          {detailsOpen && <div className="field-grid">{FIELDS.filter((f) => !f.main).map(fieldInput)}</div>}
+        </section>
+
+        {save.error && (
+          <p className="error" role="alert">
+            {save.error.message}
+          </p>
+        )}
+      </div>
+
+      <div className="review-bar">
+        <button
+          type="button"
+          className="link danger"
+          disabled={remove.isPending}
+          onClick={() => {
+            if (window.confirm('Supprimer ce justificatif ? L’original sera effacé.')) remove.mutate()
+          }}
+        >
+          Supprimer
+        </button>
+        <button type="button" className="link" disabled={reprocess.isPending} onClick={() => reprocess.mutate()}>
+          Relire
+        </button>
+        <span className="spacer" />
+        {saved && !dirty && !save.isPending ? (
+          <span className="muted" role="status">
+            Enregistré.
+          </span>
+        ) : (
+          <span className="muted shortcuts">Entrée = valider · J / K = suivant / précédent</span>
+        )}
+        <button type="button" className="secondary" disabled={!dirty || save.isPending} onClick={() => save.mutate(false)}>
+          Enregistrer
+        </button>
+        <button type="submit" disabled={save.isPending}>
+          {queue.next ? 'Valider et suivant →' : 'Valider'}
+        </button>
+      </div>
+    </form>
   )
 }
 
@@ -267,14 +503,15 @@ function FieldInput({
 }: {
   spec: FieldSpec
   value: string
-  field: Pick<ExtractedField, 'value' | 'confidence' | 'method'> | undefined
+  field: FieldInfo
   options: Option[] | undefined
   onChange: (v: string) => void
   onFocus: () => void
 }) {
   const id = `field-${spec.name}`
+  const level = confidenceLevel(field).key
   return (
-    <div className="field">
+    <div className={`field level-${level}`}>
       <div className="field-head">
         <label htmlFor={id}>{spec.label}</label>
         <ConfidencePill field={field} />
@@ -310,13 +547,12 @@ function VatTable({
 }: {
   lines: VatLine[]
   onChange: (lines: VatLine[]) => void
-  onFocus: (box: Box | null, page?: number | null) => void
+  onFocus: (index: number) => void
 }) {
   const set = (i: number, key: 'rate' | 'base' | 'vat', v: string) =>
     onChange(lines.map((l, j) => (j === i ? { ...l, [key]: v === '' ? null : v.replace(',', '.'), confidence: 1 } : l)))
   return (
-    <fieldset className="vat">
-      <legend>TVA</legend>
+    <div className="vat">
       {lines.length === 0 && <p className="muted">Aucune ligne de TVA trouvée.</p>}
       {lines.length > 0 && (
         <table>
@@ -333,10 +569,11 @@ function VatTable({
           </thead>
           <tbody>
             {lines.map((l, i) => (
-              <tr key={i} onFocus={() => onFocus(l.bbox ?? null, l.page_index)}>
+              <tr key={i} onFocus={() => onFocus(i)}>
                 {(['rate', 'base', 'vat'] as const).map((k) => (
                   <td key={k}>
                     <input
+                      id={`vat-${i}-${k}`}
                       aria-label={`${k === 'rate' ? 'Taux' : k === 'base' ? 'Base' : 'TVA'} ligne ${i + 1}`}
                       inputMode="decimal"
                       value={l[k] ?? ''}
@@ -345,13 +582,7 @@ function VatTable({
                   </td>
                 ))}
                 <td>
-                  <ConfidencePill
-                    field={{
-                      value: l.base !== null && l.vat !== null ? 'x' : null,
-                      confidence: l.confidence ?? 1,
-                      method: l.confidence === 1 ? 'user' : 'rule',
-                    }}
-                  />
+                  <ConfidencePill field={vatInfo(l)} />
                 </td>
                 <td>
                   <button
@@ -375,29 +606,48 @@ function VatTable({
       >
         + Ajouter une ligne
       </button>
-    </fieldset>
+    </div>
   )
 }
 
-function Highlight({ box }: { box: Box }) {
-  const ref = useRef<HTMLDivElement>(null)
+/** Outline of a zone read on the image, with its tag; the active one scrolls into view. */
+function ZoneMark({ zone, active, onPick }: { zone: Zone; active: boolean; onPick: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    ref.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
-  }, [box])
-  const [x0, y0, x1, y1] = box
-  const pad = 0.006
+    if (active) ref.current?.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'smooth' })
+  }, [active])
+  const [x0, y0, x1, y1] = zone.box
+  const pad = 0.004
   return (
-    <div
+    <button
       ref={ref}
-      className="highlight"
+      type="button"
+      className={`zone ${zone.level}${active ? ' active' : ''}${y0 < 0.04 ? ' tag-below' : ''}`}
+      aria-label={`Modifier : ${zone.label}`}
+      onClick={onPick}
       style={{
         left: `${(x0 - pad) * 100}%`,
         top: `${(y0 - pad) * 100}%`,
         width: `${(x1 - x0 + 2 * pad) * 100}%`,
         height: `${(y1 - y0 + 2 * pad) * 100}%`,
       }}
-    />
+    >
+      <span className="zone-tag">{zone.label}</span>
+    </button>
   )
+}
+
+function needsCheck(f: FieldInfo): boolean {
+  const level = confidenceLevel(f).key
+  return level === 'check' || level === 'doubt'
+}
+
+function vatInfo(l: VatLine): FieldInfo {
+  return {
+    value: l.base !== null && l.vat !== null ? 'x' : null,
+    confidence: l.confidence ?? 1,
+    method: l.confidence === 1 ? 'user' : 'rule',
+  }
 }
 
 function valuesOf(doc: DocumentDetail): Record<FieldName, string | null> {
