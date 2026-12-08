@@ -1,0 +1,191 @@
+:root {
+  --accent: #1f3a5f;
+  --accent-soft: #e8eef6;
+  --text: #1c2430;
+  --muted: #667085;
+  --border: #e3e7ee;
+  --bg: #f6f7f9;
+  --danger: #b42318;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+  line-height: 1.45;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+}
+
+h1,
+h2 {
+  margin: 0 0 0.75rem;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.error {
+  color: var(--danger);
+}
+
+.center {
+  text-align: center;
+  margin-top: 30vh;
+}
+
+.brand {
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: -0.02em;
+}
+
+.card {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1.25rem;
+}
+
+/* Login */
+.login {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 1rem;
+}
+
+.login form {
+  width: min(100%, 360px);
+  display: grid;
+  gap: 0.9rem;
+}
+
+.login h1 {
+  font-size: 2rem;
+  margin: 0;
+}
+
+.login p {
+  margin: 0;
+}
+
+label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+input {
+  font: inherit;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button {
+  font: inherit;
+  font-weight: 600;
+  padding: 0.7rem 1rem;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+button.link {
+  background: none;
+  color: var(--accent);
+  padding: 0.25rem 0;
+  font-weight: 500;
+}
+
+/* App shell */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 1.25rem;
+  background: #fff;
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar .brand {
+  font-size: 1.25rem;
+}
+
+.topbar .org {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.content {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 1.5rem 1.25rem;
+}
+
+.empty {
+  text-align: center;
+  padding: 2.5rem 1.25rem;
+}
+
+.empty p {
+  margin: 0.25rem 0;
+}
+
+.doc-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.doc {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  padding: 0.85rem 1rem;
+}
+
+.doc span:first-child {
+  flex: 1;
+}
+
+.badge {
+  font-size: 0.8rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.badge.needs_review {
+  background: #fff4e5;
+  color: #93370d;
+}
+
+.badge.failed {
+  background: #fde8e7;
+  color: var(--danger);
+}

@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+dist/
+*.tsbuildinfo
+# Real documents never go in git (they live in ../justif-data)
+*.jpg
+*.jpeg
+*.heic
+*.pdf

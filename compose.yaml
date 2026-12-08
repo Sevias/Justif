@@ -1,0 +1,78 @@
+# Justif stack. Local: `docker compose up --build` then http://localhost:8080
+# Coolify: deploy this file; only `web` needs a domain.
+name: justif
+
+x-api-env: &api-env
+  JUSTIF_DATABASE_URL: postgresql+psycopg://justif:${POSTGRES_PASSWORD:-justif}@db:5432/justif
+  JUSTIF_S3_ENDPOINT: http://storage:8333
+  JUSTIF_S3_ACCESS_KEY: ${S3_ACCESS_KEY:-justif}
+  JUSTIF_S3_SECRET_KEY: ${S3_SECRET_KEY:-justif-dev-secret}
+  JUSTIF_S3_BUCKET: justif-documents
+  JUSTIF_PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+  JUSTIF_COOKIE_SECURE: ${COOKIE_SECURE:-false}
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: justif
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-justif}
+      POSTGRES_DB: justif
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U justif -d justif"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  storage:
+    image: chrislusf/seaweedfs:latest
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-justif}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-justif-dev-secret}
+    volumes:
+      - ./infra/seaweedfs/entrypoint.sh:/entrypoint.sh:ro
+      - storage-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/status || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build: ./backend
+    environment: *api-env
+    command: ["sh", "-c", "alembic upgrade head && uvicorn justif_api.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"]
+    depends_on:
+      db: { condition: service_healthy }
+      storage: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  worker:
+    build: ./backend
+    environment: *api-env
+    command: ["procrastinate", "--app=justif_api.worker.app", "worker"]
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+  web:
+    build: ./frontend
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  db-data:
+  storage-data:
