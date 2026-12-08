@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI, Response, status
 from sqlalchemy import text
 
-from justif_api import auth, documents, storage, worker
+from justif_api import auth, documents, mail, storage, worker
 from justif_api.db import get_engine
 
 log = logging.getLogger("justif")
@@ -32,6 +32,7 @@ app = FastAPI(
 api = APIRouter(prefix="/api")
 api.include_router(auth.router)
 api.include_router(documents.router)
+api.include_router(mail.router)
 
 
 @api.get("/health")

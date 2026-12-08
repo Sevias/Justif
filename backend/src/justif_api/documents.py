@@ -1,8 +1,8 @@
-import hashlib
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from justif_api import storage
 from justif_api.auth import Authenticated, DbSession
+from justif_api.ingest import MAX_BYTES, RejectedFile, defer_processing, ingest_file
 from justif_api.models import (
     Correction,
     Document,
@@ -23,7 +24,6 @@ from justif_api.pipeline.rules import CATEGORIES, CATEGORY_BY_KEY, DOC_TYPES, PA
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 EDITABLE_FIELDS = (
     "doc_type",
     "supplier_name",
@@ -35,18 +35,6 @@ EDITABLE_FIELDS = (
     "payment_method",
     "category",
 )
-
-
-def sniff_content_type(head: bytes) -> str | None:
-    if head.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return "image/webp"
-    if head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"hevc"):
-        return "image/heic"
-    return None
 
 
 # ------------------------------------------------------------------- schemas
@@ -65,6 +53,7 @@ class VatLineIO(BaseModel):
     base: Decimal | None
     vat: Decimal | None
     confidence: float = 1.0
+    page_index: int | None = None
     bbox: list[float] | None = None
 
 
@@ -87,11 +76,14 @@ class DocumentOut(BaseModel):
     doc_type: str | None = None
     category: str | None = None
     to_check: int = 0  # fields below the "safe" threshold
+    source: str = "upload"
+    source_detail: str | None = None
     has_thumbnail: bool = False
 
 
 class DocumentDetail(DocumentOut):
     error: str | None
+    content_type: str | None
     fields: dict[str, FieldOut]
     vat_lines: list[VatLineIO]
     pages: list[PageOut]
@@ -139,6 +131,8 @@ def _summary(doc: Document) -> DocumentOut:
         category=f["category"].value if "category" in f else None,
         to_check=sum(1 for x in doc.fields if x.confidence < SAFE),
         has_thumbnail=bool(doc.pages),
+        source=doc.source,
+        source_detail=doc.source_detail,
     )
 
 
@@ -146,6 +140,7 @@ def _detail(doc: Document) -> DocumentDetail:
     return DocumentDetail(
         **_summary(doc).model_dump(),
         error=doc.error,
+        content_type=doc.content_type,
         fields={
             x.name: FieldOut(
                 value=x.value,
@@ -157,7 +152,14 @@ def _detail(doc: Document) -> DocumentDetail:
             for x in doc.fields
         },
         vat_lines=[
-            VatLineIO(rate=v.rate, base=v.base, vat=v.vat, confidence=v.confidence, bbox=v.bbox)
+            VatLineIO(
+                rate=v.rate,
+                base=v.base,
+                vat=v.vat,
+                confidence=v.confidence,
+                page_index=v.page_index,
+                bbox=v.bbox,
+            )
             for v in doc.vat_lines
         ],
         pages=[
@@ -172,12 +174,6 @@ def _get_doc(db: Session, current: Authenticated, document_id: uuid.UUID) -> Doc
     if doc is None or doc.organization_id != current.organization.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Document introuvable")
     return doc
-
-
-def _defer(document_id: uuid.UUID) -> None:
-    from justif_api.worker import process_document
-
-    process_document.defer(document_id=str(document_id))
 
 
 def _upload_result(doc: Document, duplicate: bool) -> UploadResult:
@@ -214,45 +210,21 @@ def list_documents(current: Authenticated, db: DbSession) -> list[DocumentOut]:
 def upload_documents(
     current: Authenticated,
     db: DbSession,
-    files: Annotated[list[UploadFile], File(description="Photos ou scans")],
+    files: Annotated[list[UploadFile], File(description="Photos, scans ou PDF")],
 ) -> list[UploadResult]:
     results = []
     for upload in files:
-        data = upload.file.read(MAX_UPLOAD_BYTES + 1)
-        if len(data) > MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"{upload.filename} : fichier trop lourd"
+        try:
+            got = ingest_file(
+                db,
+                organization_id=current.organization.id,
+                user_id=current.user.id,
+                filename=upload.filename,
+                data=upload.file.read(MAX_BYTES + 1),
             )
-        content_type = sniff_content_type(data[:16])
-        if content_type is None:
-            raise HTTPException(
-                status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-                f"{upload.filename} : format non pris en charge (JPEG, PNG, WebP, HEIC)",
-            )
-        sha = hashlib.sha256(data).hexdigest()
-        existing = db.scalars(
-            select(Document).where(
-                Document.organization_id == current.organization.id, Document.sha256 == sha
-            )
-        ).first()
-        if existing is not None:
-            results.append(_upload_result(existing, duplicate=True))
-            continue
-        doc = Document(
-            id=uuid.uuid4(),
-            organization_id=current.organization.id,
-            uploaded_by=current.user.id,
-            original_filename=(upload.filename or "")[:300] or None,
-            sha256=sha,
-            content_type=content_type,
-            size_bytes=len(data),
-        )
-        doc.original_key = f"org/{doc.organization_id}/{doc.id}/original"
-        storage.put_object(doc.original_key, data, content_type)
-        db.add(doc)
-        db.commit()
-        _defer(doc.id)
-        results.append(_upload_result(doc, duplicate=False))
+        except RejectedFile as exc:
+            raise HTTPException(exc.status, str(exc)) from None
+        results.append(_upload_result(got.document, duplicate=got.duplicate))
     return results
 
 
@@ -291,6 +263,20 @@ def page_image(
     if kind == "archive":
         headers["Content-Disposition"] = f'attachment; filename="justif-{doc.id}-p{index + 1}.jpg"'
     return Response(storage.get_object(key), media_type="image/jpeg", headers=headers)
+
+
+@router.get("/{document_id}/file")
+def original_pdf(document_id: uuid.UUID, current: Authenticated, db: DbSession) -> Response:
+    """The PDF as received. Photos are not served as uploaded (their metadata holds GPS)."""
+    doc = _get_doc(db, current, document_id)
+    if doc.content_type != "application/pdf" or doc.original_key is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Pas de PDF pour ce document")
+    name = quote(doc.original_filename or f"justif-{doc.id}.pdf")
+    return Response(
+        storage.get_object(doc.original_key),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename=\"justif.pdf\"; filename*=UTF-8''{name}"},
+    )
 
 
 def _clean(name: str, value: str | None) -> str | None:
@@ -390,6 +376,7 @@ def update_document(
                         base=v.base,
                         vat=v.vat,
                         confidence=1.0,
+                        page_index=v.page_index,
                         bbox=v.bbox,
                     )
                 )
@@ -407,7 +394,7 @@ def reprocess_document(document_id: uuid.UUID, current: Authenticated, db: DbSes
     doc = _get_doc(db, current, document_id)
     doc.status = DocumentStatus.UPLOADED
     db.commit()
-    _defer(doc.id)
+    defer_processing(doc.id)
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

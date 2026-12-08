@@ -45,3 +45,37 @@ def jpeg(im: Image.Image, max_side: int, quality: int = 85) -> bytes:
 def derive(data: bytes) -> Derived:
     im = open_image(data)
     return Derived(im, jpeg(im, 1600), jpeg(im, 400), im.width, im.height)
+
+
+MAX_PDF_PAGES = 10
+PDF_DPI = 200
+
+
+@dataclass
+class SourcePages:
+    images: list[Image.Image]
+    kind: str  # "photo" or "pdf"
+    truncated: bool = False
+
+
+def load_pages(data: bytes) -> SourcePages:
+    """Pages of an uploaded file: one photo, or the rendered pages of a PDF."""
+    if data[:5] == b"%PDF-":
+        import pypdfium2 as pdfium  # type: ignore[import-untyped]
+
+        try:
+            pdf = pdfium.PdfDocument(data)
+        except Exception as e:
+            raise UnsupportedFile("PDF illisible ou protégé par mot de passe.") from e
+        try:
+            count = len(pdf)
+            if count == 0:
+                raise UnsupportedFile("Ce PDF n’a aucune page.")
+            images = [
+                pdf[i].render(scale=PDF_DPI / 72).to_pil().convert("RGB")
+                for i in range(min(count, MAX_PDF_PAGES))
+            ]
+        finally:
+            pdf.close()
+        return SourcePages(images, "pdf", truncated=count > MAX_PDF_PAGES)
+    return SourcePages([open_image(data)], "photo")

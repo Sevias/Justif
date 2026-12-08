@@ -41,3 +41,17 @@ def process_document(document_id: str) -> None:
                 db.commit()
             log.exception("processing failed for %s", document_id)
             raise exc
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="poll_mailbox", queue="mail", queueing_lock="poll_mailbox")
+def poll_mailbox(timestamp: int) -> int:
+    """Read the ingestion mailbox (no-op until JUSTIF_MAIL_IMAP_HOST is set)."""
+    from justif_api.db import get_sessionmaker
+    from justif_api.mail import poll
+
+    settings = get_settings()
+    if not settings.mail_enabled:
+        return 0
+    with get_sessionmaker()() as db:
+        return poll(db, settings)

@@ -17,6 +17,26 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     session_days: int = 30
 
+    # Email ingestion: a dedicated mailbox read over IMAP by the worker. Off when no host.
+    mail_imap_host: str = ""
+    mail_imap_port: int = 993
+    mail_imap_user: str = ""
+    mail_imap_password: str = ""
+    mail_imap_folder: str = "INBOX"
+    # Address shown in the app ("forward to ..."); defaults to the IMAP user.
+    mail_address: str = ""
+    # Read messages are moved there (created if missing); empty = only marked as read.
+    mail_done_folder: str = "Justif"
+    # Extra sender addresses, each mapped to an existing account:
+    # "perso@gmail.com=moi@lalulu.lu,compta@lalulu.lu=moi@lalulu.lu".
+    mail_sender_aliases: str = ""
+    # Require the receiving server's DKIM/DMARC verdict for the sender's domain.
+    mail_require_auth: bool = True
+
+    @property
+    def mail_enabled(self) -> bool:
+        return bool(self.mail_imap_host and self.mail_imap_user)
+
     @property
     def libpq_url(self) -> str:
         """Same database as a plain libpq URL (used by the Procrastinate worker)."""

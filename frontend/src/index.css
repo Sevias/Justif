@@ -914,3 +914,9 @@ select:focus-visible {
     align-items: flex-start;
   }
 }
+
+.mail-hint { margin: -4px 0 12px; font-size: 14px; }
+.mail-hint .link { background: none; border: 0; padding: 0; color: var(--accent, #1f3a5f); text-decoration: underline; cursor: pointer; font: inherit; min-height: 0; }
+.mail-log { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.mail-log .ok { color: #067647; }
+.mail-log .warn { color: #b54708; }

@@ -65,6 +65,11 @@ beforeEach(() => {
     vi.fn((url: string) => {
       if (url.endsWith('/auth/me')) return json(ME)
       if (url.endsWith('/documents/options')) return json(OPTIONS)
+      if (url.endsWith('/mail/info')) return json({ enabled: true, address: 'justif@example.net', senders: ['moi@example.com'] })
+      if (url.endsWith('/mail/messages'))
+        return json([
+          { sender: 'x@example.com', subject: 'Fwd: facture', status: 'not_authenticated', detail: null, document_count: 0, created_at: '2026-12-02T09:00:00Z' },
+        ])
       if (url.endsWith('/documents')) return json(DOCS)
       if (url.includes('/documents/')) return json({ ...DOCS[0], error: null, fields: {}, vat_lines: [], pages: [] })
       return json({})
@@ -138,5 +143,14 @@ describe('inbox filters', () => {
     await userEvent.click(await screen.findByRole('button', { name: '← Boîte de réception' }))
     expect(window.location.hash).toBe('#/?cat=fuel')
     expect(await screen.findByRole('link', { name: 'Q8 Leudelange' })).toBeInTheDocument()
+  })
+})
+
+describe('email ingestion', () => {
+  it('shows the forwarding address and why a message was refused', async () => {
+    renderApp()
+    expect(await screen.findByText('justif@example.net')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Derniers mails reçus' }))
+    expect(await screen.findByText('expéditeur non vérifié')).toBeInTheDocument()
   })
 })

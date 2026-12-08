@@ -193,3 +193,44 @@ def test_clean_images_backfills_old_documents(logged_in: TestClient) -> None:
     assert detail["status"] == "validated"  # untouched
     assert detail["fields"]["total"]["value"] == "10.30"
     assert logged_in.get(f"/api/documents/{doc_id}/pages/0/archive").status_code == 200
+
+
+def test_multi_page_pdf(logged_in: TestClient) -> None:
+    pytest.importorskip("pypdfium2")
+    from justif_api.processing import process
+
+    font = ImageFont.load_default(size=36)
+    pages = []
+    for rows in (
+        ["COWORKLY SARL", "TVA LU 18644983", "Facture FAC/2026/00142", "Date: 03.11.2026"],
+        ["Bureau coworking   350.00", "TVA 17%  350.00  59.50", "TOTAL EUR   409.50"],
+    ):
+        im = Image.new("RGB", (1240, 1754), "white")
+        draw = ImageDraw.Draw(im)
+        for i, row in enumerate(rows):
+            draw.text((120, 200 + i * 120), row, fill="black", font=font)
+        pages.append(im)
+    buf = io.BytesIO()
+    pages[0].save(buf, "PDF", resolution=150, save_all=True, append_images=pages[1:])
+
+    res = logged_in.post(
+        "/api/documents", files=[("files", ("facture.pdf", buf.getvalue(), "application/pdf"))]
+    )
+    assert res.status_code == 201, res.text
+    doc_id = res.json()[0]["id"]
+    with get_sessionmaker()() as db:
+        process(db, uuid.UUID(doc_id))
+
+    detail = logged_in.get(f"/api/documents/{doc_id}").json()
+    assert detail["content_type"] == "application/pdf"
+    assert [p["clean_method"] for p in detail["pages"]] == ["pdf", "pdf"]
+    total = detail["fields"]["total"]
+    assert total["value"] == "409.50"
+    assert total["page_index"] == 1
+    assert detail["fields"]["date"]["page_index"] == 0
+    assert detail["fields"]["supplier_vat"]["value"] == "LU18644983"
+    for index in (0, 1):
+        assert logged_in.get(f"/api/documents/{doc_id}/pages/{index}/display").status_code == 200
+    pdf = logged_in.get(f"/api/documents/{doc_id}/file")
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
+    assert "facture.pdf" in pdf.headers["content-disposition"]

@@ -45,6 +45,23 @@ export interface DocumentSummary {
   category: string | null
   to_check: number
   has_thumbnail: boolean
+  source?: string
+  source_detail?: string | null
+}
+
+export interface MailInfo {
+  enabled: boolean
+  address: string | null
+  senders: string[]
+}
+
+export interface MailLog {
+  sender: string
+  subject: string | null
+  status: string
+  detail: string | null
+  document_count: number
+  created_at: string
 }
 
 export type Box = [number, number, number, number]
@@ -62,11 +79,13 @@ export interface VatLine {
   base: string | null
   vat: string | null
   confidence?: number
+  page_index?: number | null
   bbox?: Box | null
 }
 
 export interface DocumentDetail extends DocumentSummary {
   error: string | null
+  content_type: string | null
   fields: Record<string, ExtractedField>
   vat_lines: VatLine[]
   pages: { index: number; width: number; height: number; clean_method: string | null }[]
@@ -96,6 +115,8 @@ export interface DocumentPatch {
   validate?: boolean
 }
 
+export const pdfUrl = (id: string) => `/api/documents/${id}/file`
+
 export const pageUrl = (id: string, kind: 'display' | 'thumb' | 'original' | 'archive', index = 0) =>
   `/api/documents/${id}/pages/${index}/${kind}`
 
@@ -107,6 +128,8 @@ export const api = {
   documents: () => request<DocumentSummary[]>('/documents'),
   document: (id: string) => request<DocumentDetail>(`/documents/${id}`),
   options: () => request<Options>('/documents/options'),
+  mailInfo: () => request<MailInfo>('/mail/info'),
+  mailLog: () => request<MailLog[]>('/mail/messages'),
   upload: (files: File[]) => {
     const form = new FormData()
     for (const f of files) form.append('files', f)

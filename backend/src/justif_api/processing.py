@@ -7,6 +7,7 @@ ship it, only the worker image does.
 import logging
 import uuid
 from datetime import UTC, date, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -22,7 +23,12 @@ from justif_api.models import (
     VatLine,
 )
 
+if TYPE_CHECKING:
+    from justif_api.pipeline.ocr import OcrLine
+
 log = logging.getLogger("justif.processing")
+
+Box = tuple[float, float, float, float]
 
 
 def page_keys(doc: Document, index: int) -> dict[str, str]:
@@ -47,10 +53,29 @@ def extraction_context(db: Session, org: Organization) -> "object":
     )
 
 
+def _stack(page_lines: list[list["OcrLine"]]) -> list["OcrLine"]:
+    """All pages' lines in one coordinate space (pages one above the other)."""
+    from justif_api.pipeline.ocr import OcrLine
+
+    n = len(page_lines)
+    out = []
+    for p, lines in enumerate(page_lines):
+        for ln in lines:
+            x0, y0, x1, y1 = ln.box
+            out.append(OcrLine(ln.text, ln.score, (x0, (p + y0) / n, x1, (p + y1) / n), ln.angle))
+    return out
+
+
+def _unstack(box: tuple[float, float, float, float], n: int) -> tuple[int, Box]:
+    x0, y0, x1, y1 = box
+    p = min(int(y0 * n), n - 1)
+    return p, (x0, y0 * n - p, x1, min(y1 * n - p, 1.0))
+
+
 def process(db: Session, document_id: uuid.UUID) -> None:
-    from justif_api.pipeline.clean import clean
+    from justif_api.pipeline.clean import Cleaned, clean
     from justif_api.pipeline.extract import Context, extract
-    from justif_api.pipeline.images import UnsupportedFile, jpeg, open_image
+    from justif_api.pipeline.images import UnsupportedFile, jpeg, load_pages
     from justif_api.pipeline.ocr import ENGINE_NAME, run_ocr
 
     doc = db.get(Document, document_id)
@@ -62,63 +87,79 @@ def process(db: Session, document_id: uuid.UUID) -> None:
     db.commit()
 
     try:
-        data = storage.get_object(doc.original_key)
-        image = open_image(data)
+        source = load_pages(storage.get_object(doc.original_key))
     except UnsupportedFile as exc:
         doc.status = DocumentStatus.FAILED
         doc.error = str(exc)
         db.commit()
         return
 
-    # OCR reads the original photo (that is what extraction is tuned on); the cleaned
-    # copy is for people: archive, review screen, exports.
-    lines = run_ocr(image)
-    try:
-        cleaned = clean(image, lines)
-    except Exception:
-        log.exception("cleanup failed for %s; keeping the photo as is", doc.id)
+    # OCR reads the original pixels (that is what extraction is tuned on). Photos also
+    # get a cleaned copy for people (archive, review screen, exports); PDF pages are
+    # already clean.
+    pages: list[Page] = []
+    page_lines = []
+    cleaned_pages: list[Cleaned | None] = []
+    for index, image in enumerate(source.images):
+        lines = run_ocr(image)
         cleaned = None
-    shown = cleaned.image if cleaned else image
-    keys = page_keys(doc, 0)
-    storage.put_object(keys["archive"], jpeg(shown, 3500, quality=88), "image/jpeg")
-    storage.put_object(keys["display"], jpeg(shown, 1600), "image/jpeg")
-    storage.put_object(keys["thumb"], jpeg(shown, 400), "image/jpeg")
-    storage.put_object(keys["original"], jpeg(image, 1600), "image/jpeg")
+        if source.kind == "photo":
+            try:
+                cleaned = clean(image, lines)
+            except Exception:
+                log.exception("cleanup failed for %s; keeping the photo as is", doc.id)
+        shown = cleaned.image if cleaned else image
+        keys = page_keys(doc, index)
+        storage.put_object(keys["archive"], jpeg(shown, 3500, quality=88), "image/jpeg")
+        storage.put_object(keys["display"], jpeg(shown, 1600), "image/jpeg")
+        storage.put_object(keys["thumb"], jpeg(shown, 400), "image/jpeg")
+        storage.put_object(keys["original"], jpeg(image, 1600), "image/jpeg")
+        pages.append(
+            Page(
+                document_id=doc.id,
+                index=index,
+                display_key=keys["display"],
+                thumb_key=keys["thumb"],
+                archive_key=keys["archive"],
+                original_display_key=keys["original"],
+                width=shown.width,
+                height=shown.height,
+                ocr_engine=ENGINE_NAME,
+                ocr=[ln.to_json() for ln in lines],
+                clean_method=cleaned.method
+                if cleaned
+                else ("pdf" if source.kind == "pdf" else "none"),
+                transform=cleaned.transform.tolist() if cleaned else None,
+            )
+        )
+        page_lines.append(lines)
+        cleaned_pages.append(cleaned)
 
-    def to_shown(box: tuple[float, float, float, float] | None) -> list[float] | None:
+    n = len(pages)
+
+    def locate(box: Box | None) -> tuple[int | None, list[float] | None]:
+        """Stacked box -> (page index, box on that page's displayed image)."""
         if box is None:
-            return None
+            return None, None
+        p, local = _unstack(box, n)
+        cleaned = cleaned_pages[p]
         if cleaned is None:
-            return list(box)
-        mapped = cleaned.map_box(box, image.size)
-        return list(mapped) if mapped else None
+            return p, list(local)
+        mapped = cleaned.map_box(local, source.images[p].size)
+        return p, list(mapped) if mapped else None
 
     org = db.get(Organization, doc.organization_id)
     assert org is not None
     ctx = extraction_context(db, org)
     assert isinstance(ctx, Context)
-    result = extract(lines, ctx)
+    result = extract(_stack(page_lines), ctx)
 
     # Reprocessing replaces the pipeline output (corrections stay in `correction`).
     for table in (Page, ExtractedField, VatLine):
         db.execute(delete(table).where(table.document_id == doc.id))
-    db.add(
-        Page(
-            document_id=doc.id,
-            index=0,
-            display_key=keys["display"],
-            thumb_key=keys["thumb"],
-            archive_key=keys["archive"],
-            original_display_key=keys["original"],
-            width=shown.width,
-            height=shown.height,
-            ocr_engine=ENGINE_NAME,
-            ocr=[ln.to_json() for ln in lines],
-            clean_method=cleaned.method if cleaned else "none",
-            transform=cleaned.transform.tolist() if cleaned else None,
-        )
-    )
+    db.add_all(pages)
     for name, f in result.fields.items():
+        page_index, bbox = locate(f.box)
         db.add(
             ExtractedField(
                 document_id=doc.id,
@@ -127,11 +168,12 @@ def process(db: Session, document_id: uuid.UUID) -> None:
                 extracted_value=f.value,
                 confidence=round(f.confidence, 3),
                 method=f.method,
-                page_index=0 if f.box else None,
-                bbox=to_shown(f.box),
+                page_index=page_index,
+                bbox=bbox,
             )
         )
     for pos, v in enumerate(result.vat_lines):
+        page_index, bbox = locate(v.box)
         db.add(
             VatLine(
                 document_id=doc.id,
@@ -140,13 +182,16 @@ def process(db: Session, document_id: uuid.UUID) -> None:
                 base=v.base,
                 vat=v.vat,
                 confidence=round(v.confidence, 3),
-                bbox=to_shown(v.box),
+                page_index=page_index,
+                bbox=bbox,
             )
         )
     doc.status = DocumentStatus.NEEDS_REVIEW
     doc.processed_at = datetime.now(UTC)
+    if source.truncated:
+        doc.error = f"Seules les {n} premières pages ont été lues."
     db.commit()
-    log.info("document %s processed: %d OCR lines", doc.id, len(lines))
+    log.info("document %s processed: %d page(s)", doc.id, n)
 
 
 def rebuild_images(db: Session, doc: Document) -> bool:

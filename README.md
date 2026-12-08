@@ -50,6 +50,22 @@ Documents processed before the cleanup step: `docker compose exec worker justif-
 The worker image is the API image plus the `pipeline` extra (OCR models included, about 1 GB);
 the API image stays without it.
 
+## Email ingestion
+
+Forward a receipt or invoice (PDF or photo attached) to a mailbox dedicated to Justif;
+the worker reads it over IMAP every minute and files the attachments like an upload.
+
+1. Create a dedicated mailbox (e.g. a new Gmail account), turn on 2-step verification
+   and create an app password.
+2. In `.env`: `MAIL_IMAP_HOST=imap.gmail.com`, `MAIL_IMAP_USER`, `MAIL_IMAP_PASSWORD`,
+   then `docker compose up -d`.
+3. Only mail from an account's own address is accepted; list other sending addresses in
+   `MAIL_SENDER_ALIASES` (`alias@x=account@y,...`). The sender must also pass DKIM/DMARC
+   at the receiving server, so a forged `From:` is refused.
+
+Read messages are moved to the `Justif` folder. Each one, accepted or refused, shows
+under "Derniers mails reçus" in the inbox.
+
 ## Deploying on Coolify (`apps` VM, Tailscale only)
 
 1. Push the repo to a git host Coolify can read (the current `origin` is a placeholder).

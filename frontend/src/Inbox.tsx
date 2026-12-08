@@ -56,6 +56,7 @@ export default function Inbox({ filters }: { filters: Filters }) {
   return (
     <>
       <UploadBar onFiles={(files) => upload.mutate(files)} busy={upload.isPending} />
+      <MailHint />
       {upload.isPending && <p className="muted">Envoi en cours…</p>}
       {upload.error && (
         <p className="error" role="alert">
@@ -137,7 +138,7 @@ function UploadBar({ onFiles, busy }: { onFiles: (files: File[]) => void; busy: 
       <button type="button" className="secondary" disabled={busy} onClick={() => picker.current?.click()}>
         Ajouter des fichiers
       </button>
-      <span className="muted hint">ou glisse tes photos ici (JPEG, PNG, HEIC)</span>
+      <span className="muted hint">ou glisse tes photos et PDF ici</span>
       <input
         ref={camera}
         type="file"
@@ -153,7 +154,7 @@ function UploadBar({ onFiles, busy }: { onFiles: (files: File[]) => void; busy: 
       <input
         ref={picker}
         type="file"
-        accept="image/*,.heic,.heif"
+        accept="image/*,.heic,.heif,application/pdf,.pdf"
         multiple
         hidden
         data-testid="file-input"
@@ -162,6 +163,48 @@ function UploadBar({ onFiles, busy }: { onFiles: (files: File[]) => void; busy: 
           e.target.value = ''
         }}
       />
+    </div>
+  )
+}
+
+const MAIL_STATUS: Record<string, string> = {
+  accepted: 'reçu',
+  no_attachment: 'aucune pièce jointe utilisable',
+  unknown_sender: 'expéditeur non autorisé',
+  not_authenticated: 'expéditeur non vérifié',
+  error: 'erreur',
+}
+
+/** "Forward to ..." line, with the recent messages and why some were refused. */
+function MailHint() {
+  const info = useQuery({ queryKey: ['mail-info'], queryFn: api.mailInfo, staleTime: Infinity })
+  const [open, setOpen] = useState(false)
+  const log = useQuery({ queryKey: ['mail-log'], queryFn: api.mailLog, enabled: open })
+  if (!info.data?.enabled || !info.data.address) return null
+  return (
+    <div className="mail-hint muted">
+      <span>
+        Par mail : transfère tes factures à <strong>{info.data.address}</strong> depuis{' '}
+        {info.data.senders.join(' ou ')}.
+      </span>{' '}
+      <button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}>
+        Derniers mails reçus
+      </button>
+      {open && (
+        <ul className="mail-log">
+          {log.data?.length === 0 && <li>Aucun mail reçu pour l’instant.</li>}
+          {log.data?.map((m, i) => (
+            <li key={i}>
+              {formatDate(m.created_at.slice(0, 10))} · {m.subject ?? '(sans objet)'} ·{' '}
+              <span className={m.status === 'accepted' ? 'ok' : 'warn'}>
+                {MAIL_STATUS[m.status] ?? m.status}
+                {m.status === 'accepted' && ` (${m.document_count} doc.)`}
+              </span>
+              {m.detail && <span> — {m.detail}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }

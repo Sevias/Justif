@@ -21,6 +21,7 @@ const DOC: DocumentDetail = {
   to_check: 2,
   has_thumbnail: true,
   error: null,
+  content_type: 'image/jpeg',
   pages: [{ index: 0, width: 900, height: 1600, clean_method: 'paper' }],
   fields: {
     supplier_name: { value: 'Q8-STATION', confidence: 0.45, method: 'rule', page_index: 0, bbox: [0.1, 0.1, 0.5, 0.15] },

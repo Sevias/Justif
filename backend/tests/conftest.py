@@ -48,7 +48,7 @@ def clean_tables() -> Iterator[None]:
         conn.execute(
             text(
                 "truncate document, user_session, membership, user_account, organization,"
-                " procrastinate_jobs cascade"
+                " mail_message, procrastinate_jobs cascade"
             )
         )
 

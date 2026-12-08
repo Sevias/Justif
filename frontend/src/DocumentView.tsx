@@ -9,6 +9,7 @@ import {
   type VatLine,
   api,
   pageUrl,
+  pdfUrl,
 } from './api.ts'
 import ConfidencePill from './Confidence.tsx'
 import { PROCESSING, STATUS_LABELS, formatAmount, goInbox } from './route.ts'
@@ -78,7 +79,16 @@ function Review({ doc }: { doc: DocumentDetail }) {
   const initial = useMemo(() => valuesOf(doc), [doc])
   const [values, setValues] = useState(initial)
   const [vatLines, setVatLines] = useState<VatLine[]>(doc.vat_lines)
-  const [focus, setFocus] = useState<Box | null>(null)
+  const [focusState, setFocusState] = useState<{ page: number; box: Box } | null>(null)
+  const [page, setPage] = useState(0)
+  const setFocus = (box: Box | null, pageIndex?: number | null) => {
+    if (box === null) return setFocusState(null)
+    const p = pageIndex ?? 0
+    setPage(p)
+    setFocusState({ page: p, box })
+  }
+  const focus = focusState && focusState.page === page ? focusState.box : null
+  const isPdf = doc.content_type === 'application/pdf'
   const [saved, setSaved] = useState(false)
   const [showOriginal, setShowOriginal] = useState(false)
 
@@ -127,24 +137,43 @@ function Review({ doc }: { doc: DocumentDetail }) {
         {doc.pages.length > 0 ? (
           <>
             <div className="viewer-bar">
-              <div className="toggle" role="group" aria-label="Version de l’image">
-                <button type="button" aria-pressed={!showOriginal} onClick={() => setShowOriginal(false)}>
-                  Nettoyée
-                </button>
-                <button type="button" aria-pressed={showOriginal} onClick={() => setShowOriginal(true)}>
-                  Photo d’origine
-                </button>
-              </div>
-              <a className="download" href={pageUrl(doc.id, 'archive')} download>
-                Télécharger
+              {isPdf ? (
+                <span className="muted">PDF · {doc.pages.length} page{doc.pages.length > 1 ? 's' : ''}</span>
+              ) : (
+                <div className="toggle" role="group" aria-label="Version de l’image">
+                  <button type="button" aria-pressed={!showOriginal} onClick={() => setShowOriginal(false)}>
+                    Nettoyée
+                  </button>
+                  <button type="button" aria-pressed={showOriginal} onClick={() => setShowOriginal(true)}>
+                    Photo d’origine
+                  </button>
+                </div>
+              )}
+              {doc.pages.length > 1 && (
+                <div className="toggle" role="group" aria-label="Page">
+                  {doc.pages.map((p) => (
+                    <button
+                      key={p.index}
+                      type="button"
+                      aria-pressed={p.index === page}
+                      aria-label={`Page ${p.index + 1}`}
+                      onClick={() => setPage(p.index)}
+                    >
+                      {p.index + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <a className="download" href={isPdf ? pdfUrl(doc.id) : pageUrl(doc.id, 'archive', page)} download>
+                {isPdf ? 'Télécharger le PDF' : 'Télécharger'}
               </a>
             </div>
             <div className="page">
               <img
-                src={pageUrl(doc.id, showOriginal ? 'original' : 'display')}
+                src={pageUrl(doc.id, showOriginal && !isPdf ? 'original' : 'display', page)}
                 alt={doc.original_filename ?? 'Justificatif'}
               />
-              {focus && !showOriginal && <Highlight box={focus} />}
+              {focus && (isPdf || !showOriginal) && <Highlight box={focus} />}
             </div>
           </>
         ) : (
@@ -180,7 +209,7 @@ function Review({ doc }: { doc: DocumentDetail }) {
               setSaved(false)
               setValues((prev) => ({ ...prev, [spec.name]: v === '' ? null : v }))
             }}
-            onFocus={() => setFocus(doc.fields[spec.name]?.bbox ?? null)}
+            onFocus={() => setFocus(doc.fields[spec.name]?.bbox ?? null, doc.fields[spec.name]?.page_index)}
           />
         ))}
 
@@ -281,7 +310,7 @@ function VatTable({
 }: {
   lines: VatLine[]
   onChange: (lines: VatLine[]) => void
-  onFocus: (box: Box | null) => void
+  onFocus: (box: Box | null, page?: number | null) => void
 }) {
   const set = (i: number, key: 'rate' | 'base' | 'vat', v: string) =>
     onChange(lines.map((l, j) => (j === i ? { ...l, [key]: v === '' ? null : v.replace(',', '.'), confidence: 1 } : l)))
@@ -304,7 +333,7 @@ function VatTable({
           </thead>
           <tbody>
             {lines.map((l, i) => (
-              <tr key={i} onFocus={() => onFocus(l.bbox ?? null)}>
+              <tr key={i} onFocus={() => onFocus(l.bbox ?? null, l.page_index)}>
                 {(['rate', 'base', 'vat'] as const).map((k) => (
                   <td key={k}>
                     <input

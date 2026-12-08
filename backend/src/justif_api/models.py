@@ -119,6 +119,9 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
+    # Where it came from: "upload" (web app) or "email" (forwarded to the mailbox).
+    source: Mapped[str] = mapped_column(String(20), default="upload", server_default="upload")
+    source_detail: Mapped[str | None] = mapped_column(String(300))
     original_key: Mapped[str | None] = mapped_column(String(300))
     content_type: Mapped[str | None] = mapped_column(String(100))
     size_bytes: Mapped[int | None] = mapped_column(Integer)
@@ -188,6 +191,7 @@ class VatLine(Base):
     base: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     vat: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     confidence: Mapped[float] = mapped_column(Float)
+    page_index: Mapped[int | None] = mapped_column(Integer)
     bbox: Mapped[list[float] | None] = mapped_column(JSONB)
 
 
@@ -229,3 +233,22 @@ class Supplier(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class MailMessage(Base):
+    """Every email read from the ingestion mailbox, accepted or not (dedupe and audit)."""
+
+    __tablename__ = "mail_message"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    message_id: Mapped[str] = mapped_column(String(500), unique=True)
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("organization.id", ondelete="CASCADE"), index=True
+    )
+    sender: Mapped[str] = mapped_column(String(320))
+    subject: Mapped[str | None] = mapped_column(String(500))
+    # accepted | no_attachment | unknown_sender | not_authenticated | error
+    status: Mapped[str] = mapped_column(String(30))
+    detail: Mapped[str | None] = mapped_column(Text)
+    document_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
