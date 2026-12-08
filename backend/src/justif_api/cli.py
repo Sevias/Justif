@@ -36,9 +36,28 @@ def main() -> None:
     cu.add_argument("--email", required=True)
     cu.add_argument("--org", required=True, help="Organization name")
     cu.add_argument("--country", default="LU", choices=["LU", "BE", "FR"])
+    sub.add_parser(
+        "clean-images",
+        help="Create cleaned images for documents processed before cleanup existed (worker image)",
+    )
     args = parser.parse_args()
     if args.command == "create-user":
         create_user(args.email, args.org, args.country)
+    elif args.command == "clean-images":
+        clean_images()
+
+
+def clean_images() -> None:
+    from justif_api.models import Document, Page
+    from justif_api.processing import rebuild_images
+
+    with get_sessionmaker()() as db:
+        docs = db.scalars(
+            select(Document).join(Page).where(Page.index == 0, Page.archive_key.is_(None))
+        ).all()
+        for doc in docs:
+            rebuild_images(db, doc)
+        print(f"{len(docs)} document(s) mis à jour.")
 
 
 if __name__ == "__main__":

@@ -34,14 +34,14 @@ def open_image(data: bytes) -> Image.Image:
     return ImageOps.exif_transpose(im).convert("RGB")
 
 
-def _jpeg(im: Image.Image, max_side: int) -> bytes:
+def jpeg(im: Image.Image, max_side: int, quality: int = 85) -> bytes:
     copy = im.copy()
     copy.thumbnail((max_side, max_side))
     buf = io.BytesIO()
-    copy.save(buf, "JPEG", quality=85, optimize=True)  # no exif= argument: metadata dropped
+    copy.save(buf, "JPEG", quality=quality, optimize=True)  # no exif= argument: metadata dropped
     return buf.getvalue()
 
 
 def derive(data: bytes) -> Derived:
     im = open_image(data)
-    return Derived(im, _jpeg(im, 1600), _jpeg(im, 400), im.width, im.height)
+    return Derived(im, jpeg(im, 1600), jpeg(im, 400), im.width, im.height)

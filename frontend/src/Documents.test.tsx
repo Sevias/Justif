@@ -19,7 +19,7 @@ const DOC: DocumentDetail = {
   to_check: 2,
   has_thumbnail: true,
   error: null,
-  pages: [{ index: 0, width: 900, height: 1600 }],
+  pages: [{ index: 0, width: 900, height: 1600, clean_method: 'paper' }],
   fields: {
     supplier_name: { value: 'Q8-STATION', confidence: 0.45, method: 'rule', page_index: 0, bbox: [0.1, 0.1, 0.5, 0.15] },
     date: { value: '2026-11-03', confidence: 0.92, method: 'rule', page_index: 0, bbox: [0.1, 0.3, 0.4, 0.33] },
@@ -114,6 +114,25 @@ describe('documents', () => {
       fields: { supplier_name: 'Q8 Leudelange', category: 'restaurant' },
       validate: true,
     })
+  })
+
+  it('switches between the cleaned image and the original photo', async () => {
+    window.location.hash = '#/doc/d1'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url.endsWith('/auth/me')) return json(200, ME)
+        if (url.endsWith('/documents/options')) return json(200, OPTIONS)
+        if (url.endsWith('/documents/d1')) return json(200, DOC)
+        return json(404, {})
+      }),
+    )
+    renderApp()
+    const img = await screen.findByAltText('ticket.jpg')
+    expect(img).toHaveAttribute('src', '/api/documents/d1/pages/0/display')
+    await userEvent.click(screen.getByRole('button', { name: 'Photo d’origine' }))
+    expect(img).toHaveAttribute('src', '/api/documents/d1/pages/0/original')
+    expect(screen.getByRole('link', { name: 'Télécharger' })).toHaveAttribute('href', '/api/documents/d1/pages/0/archive')
   })
 
   it('warns when VAT lines do not add up to the total', async () => {

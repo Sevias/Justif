@@ -138,7 +138,7 @@ class Document(Base):
 
 
 class Page(Base):
-    """A rendered page: display and thumbnail JPEGs (no metadata) and the raw OCR."""
+    """A rendered page: cleaned archive, display and thumbnail JPEGs (no metadata), raw OCR."""
 
     __tablename__ = "page"
 
@@ -151,7 +151,13 @@ class Page(Base):
     width: Mapped[int] = mapped_column(Integer)
     height: Mapped[int] = mapped_column(Integer)
     ocr_engine: Mapped[str] = mapped_column(String(50))
+    # OCR boxes are relative to the original photo; `transform` maps them onto the
+    # cleaned image (display, thumbnail and archive are all cleaned).
     ocr: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    original_display_key: Mapped[str | None] = mapped_column(String(300))
+    archive_key: Mapped[str | None] = mapped_column(String(300))
+    clean_method: Mapped[str | None] = mapped_column(String(20))  # paper | text | none
+    transform: Mapped[list[list[float]] | None] = mapped_column(JSONB)
 
 
 class ExtractedField(Base):

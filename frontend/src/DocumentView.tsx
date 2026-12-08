@@ -80,6 +80,7 @@ function Review({ doc }: { doc: DocumentDetail }) {
   const [vatLines, setVatLines] = useState<VatLine[]>(doc.vat_lines)
   const [focus, setFocus] = useState<Box | null>(null)
   const [saved, setSaved] = useState(false)
+  const [showOriginal, setShowOriginal] = useState(false)
 
   const changedFields = Object.fromEntries(
     Object.entries(values).filter(([k, v]) => v !== initial[k as FieldName]),
@@ -124,10 +125,28 @@ function Review({ doc }: { doc: DocumentDetail }) {
     <div className="review">
       <section className="viewer card" aria-label="Image du justificatif">
         {doc.pages.length > 0 ? (
-          <div className="page">
-            <img src={pageUrl(doc.id, 'display')} alt={doc.original_filename ?? 'Justificatif'} />
-            {focus && <Highlight box={focus} />}
-          </div>
+          <>
+            <div className="viewer-bar">
+              <div className="toggle" role="group" aria-label="Version de l’image">
+                <button type="button" aria-pressed={!showOriginal} onClick={() => setShowOriginal(false)}>
+                  Nettoyée
+                </button>
+                <button type="button" aria-pressed={showOriginal} onClick={() => setShowOriginal(true)}>
+                  Photo d’origine
+                </button>
+              </div>
+              <a className="download" href={pageUrl(doc.id, 'archive')} download>
+                Télécharger
+              </a>
+            </div>
+            <div className="page">
+              <img
+                src={pageUrl(doc.id, showOriginal ? 'original' : 'display')}
+                alt={doc.original_filename ?? 'Justificatif'}
+              />
+              {focus && !showOriginal && <Highlight box={focus} />}
+            </div>
+          </>
         ) : (
           <p className="muted">Aucune image.</p>
         )}

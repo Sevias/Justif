@@ -67,7 +67,7 @@ export interface DocumentDetail extends DocumentSummary {
   error: string | null
   fields: Record<string, ExtractedField>
   vat_lines: VatLine[]
-  pages: { index: number; width: number; height: number }[]
+  pages: { index: number; width: number; height: number; clean_method: string | null }[]
 }
 
 export interface UploadResult {
@@ -94,7 +94,7 @@ export interface DocumentPatch {
   validate?: boolean
 }
 
-export const pageUrl = (id: string, kind: 'display' | 'thumb', index = 0) =>
+export const pageUrl = (id: string, kind: 'display' | 'thumb' | 'original' | 'archive', index = 0) =>
   `/api/documents/${id}/pages/${index}/${kind}`
 
 export const api = {

@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
@@ -14,6 +15,8 @@ class OcrLine:
     score: float
     # Bounding box normalized to the image size: x0, y0, x1, y1 in [0, 1].
     box: tuple[float, float, float, float]
+    # Slope of the text baseline in degrees (positive = clockwise), for deskewing.
+    angle: float = 0.0
 
     @property
     def cy(self) -> float:
@@ -28,12 +31,13 @@ class OcrLine:
             "text": self.text,
             "score": round(self.score, 4),
             "box": [round(v, 5) for v in self.box],
+            "angle": round(self.angle, 2),
         }
 
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> "OcrLine":
         x0, y0, x1, y1 = d["box"]
-        return cls(d["text"], float(d["score"]), (x0, y0, x1, y1))
+        return cls(d["text"], float(d["score"]), (x0, y0, x1, y1), float(d.get("angle", 0.0)))
 
 
 @lru_cache(maxsize=1)
@@ -53,5 +57,8 @@ def run_ocr(image: Image.Image) -> list[OcrLine]:
         xs = [p[0] for p in pts]
         ys = [p[1] for p in pts]
         box = (float(min(xs)) / w, float(min(ys)) / h, float(max(xs)) / w, float(max(ys)) / h)
-        lines.append(OcrLine(str(text).strip(), float(score), box))
+        # Points are top-left, top-right, bottom-right, bottom-left.
+        dx, dy = float(pts[1][0] - pts[0][0]), float(pts[1][1] - pts[0][1])
+        angle = math.degrees(math.atan2(dy, dx)) if dx > 0 else 0.0
+        lines.append(OcrLine(str(text).strip(), float(score), box, angle))
     return [ln for ln in lines if ln.text]

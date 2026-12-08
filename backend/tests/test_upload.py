@@ -97,7 +97,8 @@ def test_process_review_and_validate(logged_in: TestClient) -> None:
     ]
     assert fields["total"]["bbox"] is not None
 
-    for kind in ("display", "thumb"):
+    assert detail["pages"][0]["clean_method"] in ("paper", "text", "none")
+    for kind in ("display", "thumb", "original", "archive"):
         img = logged_in.get(f"/api/documents/{doc_id}/pages/0/{kind}")
         assert img.status_code == 200
         assert Image.open(io.BytesIO(img.content)).getexif() == {}  # metadata stripped
@@ -168,3 +169,27 @@ def test_delete_removes_document(logged_in: TestClient) -> None:
     [result] = upload(logged_in, receipt_jpeg())
     assert logged_in.delete(f"/api/documents/{result['id']}").status_code == 204
     assert logged_in.get(f"/api/documents/{result['id']}").status_code == 404
+
+
+def test_clean_images_backfills_old_documents(logged_in: TestClient) -> None:
+    pytest.importorskip("rapidocr")
+    from justif_api.cli import clean_images
+    from justif_api.models import Page
+    from justif_api.processing import process
+
+    [result] = upload(logged_in, receipt_jpeg())
+    doc_id = uuid.UUID(str(result["id"]))
+    with get_sessionmaker()() as db:
+        process(db, doc_id)
+        # Simulate a document processed before the cleanup step.
+        page = db.scalars(select(Page)).one()
+        page.archive_key = page.original_display_key = page.transform = None
+        db.commit()
+    logged_in.patch(f"/api/documents/{doc_id}", json={"validate": True})
+
+    clean_images()
+
+    detail = logged_in.get(f"/api/documents/{doc_id}").json()
+    assert detail["status"] == "validated"  # untouched
+    assert detail["fields"]["total"]["value"] == "10.30"
+    assert logged_in.get(f"/api/documents/{doc_id}/pages/0/archive").status_code == 200

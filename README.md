@@ -18,7 +18,7 @@ Open http://localhost:8080 and log in.
 | Folder | What |
 |---|---|
 | `backend/` | FastAPI API, SQLAlchemy models, Alembic migrations, Procrastinate worker (`justif_api.worker`) |
-| `backend/src/justif_api/pipeline/` | Image normalisation (EXIF rotation, metadata stripped), OCR (RapidOCR, PP-OCRv6, CPU), rule-based extraction with a confidence per field, LU rule pack |
+| `backend/src/justif_api/pipeline/` | Image normalisation (EXIF rotation, metadata stripped), archive copy (crop, deskew, perspective, shadows removed: `clean.py`), OCR (RapidOCR, PP-OCRv6, CPU), rule-based extraction with a confidence per field, LU rule pack |
 | `backend/scripts/evaluate.py` | Accuracy per field and per confidence level on the labelled photos in `../justif-data` |
 | `frontend/` | React + TypeScript (Vite), served by nginx, which also forwards `/api` to the API |
 | `infra/` | Service config (SeaweedFS S3 storage) |
@@ -41,6 +41,11 @@ Checks (the same as CI): `make check`.
 Extraction quality, after changing the rules: `cd backend && uv run python scripts/evaluate.py -v`
 (`--split test` for the held-out photos; do not tune on them). OCR results are cached in
 `../justif-data/ocr-cache`.
+
+Images per page in storage: `original` (uploaded file, never modified, never served),
+`page-0-clean.jpg` (archive, max 3500 px), display (1600 px) and thumbnail (400 px), both cleaned,
+and an uncleaned display copy. All served images are re-encoded without metadata.
+Documents processed before the cleanup step: `docker compose exec worker justif-api clean-images`.
 
 The worker image is the API image plus the `pipeline` extra (OCR models included, about 1 GB);
 the API image stays without it.

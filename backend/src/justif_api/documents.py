@@ -72,6 +72,7 @@ class PageOut(BaseModel):
     index: int
     width: int
     height: int
+    clean_method: str | None
 
 
 class DocumentOut(BaseModel):
@@ -155,7 +156,10 @@ def _detail(doc: Document) -> DocumentDetail:
             VatLineIO(rate=v.rate, base=v.base, vat=v.vat, confidence=v.confidence, bbox=v.bbox)
             for v in doc.vat_lines
         ],
-        pages=[PageOut(index=p.index, width=p.width, height=p.height) for p in doc.pages],
+        pages=[
+            PageOut(index=p.index, width=p.width, height=p.height, clean_method=p.clean_method)
+            for p in doc.pages
+        ],
     )
 
 
@@ -256,18 +260,32 @@ def get_document(document_id: uuid.UUID, current: Authenticated, db: DbSession) 
 def page_image(
     document_id: uuid.UUID,
     index: int,
-    kind: Literal["display", "thumb"],
+    kind: Literal["display", "thumb", "original", "archive"],
     current: Authenticated,
     db: DbSession,
 ) -> Response:
+    """Cleaned images (display, thumb, archive) or the uncleaned photo (original).
+
+    All are re-encoded JPEGs without metadata; the uploaded file itself is never served.
+    """
     doc = _get_doc(db, current, document_id)
     page = next((p for p in doc.pages if p.index == index), None)
-    if page is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Page introuvable")
-    data = storage.get_object(page.display_key if kind == "display" else page.thumb_key)
-    return Response(
-        data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"}
+    key = (
+        {
+            "display": page.display_key,
+            "thumb": page.thumb_key,
+            "original": page.original_display_key,
+            "archive": page.archive_key,
+        }[kind]
+        if page
+        else None
     )
+    if key is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Image introuvable")
+    headers = {"Cache-Control": "private, max-age=86400"}
+    if kind == "archive":
+        headers["Content-Disposition"] = f'attachment; filename="justif-{doc.id}-p{index + 1}.jpg"'
+    return Response(storage.get_object(key), media_type="image/jpeg", headers=headers)
 
 
 def _clean(name: str, value: str | None) -> str | None:
