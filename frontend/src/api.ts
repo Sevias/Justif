@@ -11,7 +11,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`/api${path}`, {
     credentials: 'same-origin',
     ...init,
-    headers: { 'Content-Type': 'application/json', ...init.headers },
+    headers: typeof init.body === 'string' ? { 'Content-Type': 'application/json', ...init.headers } : init.headers,
   })
   if (!res.ok) {
     let message = `Erreur ${res.status}`
@@ -37,7 +37,65 @@ export interface DocumentSummary {
   status: string
   original_filename: string | null
   created_at: string
+  supplier_name: string | null
+  date: string | null
+  total: string | null
+  currency: string | null
+  to_check: number
+  has_thumbnail: boolean
 }
+
+export type Box = [number, number, number, number]
+
+export interface ExtractedField {
+  value: string | null
+  confidence: number
+  method: 'rule' | 'memory' | 'computed' | 'user'
+  page_index: number | null
+  bbox: Box | null
+}
+
+export interface VatLine {
+  rate: string
+  base: string | null
+  vat: string | null
+  confidence?: number
+  bbox?: Box | null
+}
+
+export interface DocumentDetail extends DocumentSummary {
+  error: string | null
+  fields: Record<string, ExtractedField>
+  vat_lines: VatLine[]
+  pages: { index: number; width: number; height: number }[]
+}
+
+export interface UploadResult {
+  id: string
+  original_filename: string | null
+  duplicate: boolean
+}
+
+export interface Option {
+  value: string
+  label: string
+  hint: string | null
+}
+
+export interface Options {
+  doc_types: Option[]
+  payment_methods: Option[]
+  categories: Option[]
+}
+
+export interface DocumentPatch {
+  fields?: Record<string, string | null>
+  vat_lines?: VatLine[]
+  validate?: boolean
+}
+
+export const pageUrl = (id: string, kind: 'display' | 'thumb', index = 0) =>
+  `/api/documents/${id}/pages/${index}/${kind}`
 
 export const api = {
   me: () => request<Me>('/auth/me'),
@@ -45,4 +103,15 @@ export const api = {
     request<Me>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
   documents: () => request<DocumentSummary[]>('/documents'),
+  document: (id: string) => request<DocumentDetail>(`/documents/${id}`),
+  options: () => request<Options>('/documents/options'),
+  upload: (files: File[]) => {
+    const form = new FormData()
+    for (const f of files) form.append('files', f)
+    return request<UploadResult[]>('/documents', { method: 'POST', body: form })
+  },
+  update: (id: string, patch: DocumentPatch) =>
+    request<DocumentDetail>(`/documents/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  reprocess: (id: string) => request<void>(`/documents/${id}/reprocess`, { method: 'POST' }),
+  remove: (id: string) => request<void>(`/documents/${id}`, { method: 'DELETE' }),
 }

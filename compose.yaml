@@ -58,7 +58,10 @@ services:
     restart: unless-stopped
 
   worker:
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        EXTRAS: --extra pipeline
     environment: *api-env
     command: ["procrastinate", "--app=justif_api.worker.app", "worker"]
     depends_on:

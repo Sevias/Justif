@@ -189,3 +189,281 @@ button.link {
   background: #fde8e7;
   color: var(--danger);
 }
+
+a.brand {
+  text-decoration: none;
+}
+
+button.secondary {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+button.link.danger {
+  color: var(--danger);
+}
+
+select {
+  font: inherit;
+  padding: 0.6rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+}
+
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.content.wide {
+  max-width: 1280px;
+}
+
+.warning {
+  color: #93370d;
+  background: #fff4e5;
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+}
+
+/* Upload */
+.upload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+  border-style: dashed;
+}
+
+.upload.dragging {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.upload .hint {
+  font-size: 0.9rem;
+}
+
+/* Inbox rows */
+a.doc {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.doc:hover {
+  border-color: #c5cfdc;
+}
+
+.thumb {
+  width: 48px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--bg);
+  flex: none;
+}
+
+.thumb.busy {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.4;
+  }
+}
+
+.doc-main {
+  flex: 1;
+  display: grid;
+  min-width: 0;
+}
+
+.doc-main strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-main .muted {
+  font-size: 0.85rem;
+}
+
+.amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.badge.validated {
+  background: #e7f6ec;
+  color: #067647;
+}
+
+/* Review */
+.review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 440px);
+  gap: 1rem;
+  align-items: start;
+}
+
+.viewer {
+  position: sticky;
+  top: 1rem;
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  padding: 0.5rem;
+}
+
+.page {
+  position: relative;
+}
+
+.page img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.highlight {
+  position: absolute;
+  border: 2px solid #f79009;
+  background: rgb(247 144 9 / 0.18);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.fields {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.review-head {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.review-head h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  overflow-wrap: anywhere;
+}
+
+.field {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.field-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.pill {
+  font-size: 0.75rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.pill.safe {
+  background: #e7f6ec;
+  color: #067647;
+}
+
+.pill.check {
+  background: #fff4e5;
+  color: #93370d;
+}
+
+.pill.doubt {
+  background: #fde8e7;
+  color: var(--danger);
+}
+
+.pill.missing {
+  background: #f2f4f7;
+  color: var(--muted);
+}
+
+.pill.user {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.vat {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem 0.75rem;
+  margin: 0;
+}
+
+.vat legend {
+  font-weight: 600;
+  font-size: 0.9rem;
+  padding: 0 0.25rem;
+}
+
+.vat table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.vat th {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--muted);
+  text-align: left;
+}
+
+.vat td {
+  padding: 0.2rem 0.15rem;
+}
+
+.vat input {
+  width: 100%;
+  min-width: 0;
+  padding: 0.45rem 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.actions .spacer {
+  flex: 1;
+}
+
+@media (max-width: 800px) {
+  .review {
+    grid-template-columns: 1fr;
+  }
+
+  .viewer {
+    position: static;
+    max-height: 45dvh;
+  }
+
+  .doc .badge {
+    display: none;
+  }
+}

@@ -46,7 +46,10 @@ def clean_tables() -> Iterator[None]:
     yield
     with get_engine().begin() as conn:
         conn.execute(
-            text("truncate document, user_session, membership, user_account, organization cascade")
+            text(
+                "truncate document, user_session, membership, user_account, organization,"
+                " procrastinate_jobs cascade"
+            )
         )
 
 

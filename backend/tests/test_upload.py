@@ -1,0 +1,170 @@
+import io
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw, ImageFont
+from sqlalchemy import select, text
+
+from justif_api.db import get_sessionmaker
+from justif_api.models import Correction, Document, DocumentStatus, Organization, Supplier
+from tests.conftest import PASSWORD
+
+
+def receipt_jpeg(seed: str = "") -> bytes:
+    """A small, clean synthetic receipt the OCR can read."""
+    im = Image.new("RGB", (900, 1200), "white")
+    draw = ImageDraw.Draw(im)
+    font = ImageFont.load_default(size=44)
+    rows = [
+        "BOULANGERIE TEST SARL",
+        "TVA LU 18644983",
+        "Date: 03.11.2026",
+        "Pain          10.00",
+        "TVA 3%  10.00  0.30",
+        "TOTAL EUR     10.30",
+        "Carte VISA    10.30",
+        seed,
+    ]
+    for i, line in enumerate(rows):
+        draw.text((60, 80 + i * 110), line, fill="black", font=font)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=92)
+    return buf.getvalue()
+
+
+@pytest.fixture
+def logged_in(client: TestClient, owner: str) -> TestClient:
+    client.post("/api/auth/login", json={"email": owner, "password": PASSWORD})
+    return client
+
+
+def upload(client: TestClient, data: bytes, name: str = "ticket.jpg") -> list[dict[str, object]]:
+    res = client.post("/api/documents", files=[("files", (name, data, "image/jpeg"))])
+    assert res.status_code == 201, res.text
+    return res.json()  # type: ignore[no-any-return]
+
+
+def test_upload_stores_original_and_queues_processing(logged_in: TestClient) -> None:
+    [result] = upload(logged_in, receipt_jpeg())
+    assert result["duplicate"] is False
+    with get_sessionmaker()() as db:
+        doc = db.get(Document, result["id"])
+        assert doc is not None and doc.status == DocumentStatus.UPLOADED
+        assert doc.content_type == "image/jpeg"
+        jobs = db.execute(text("select task_name, args from procrastinate_jobs order by id")).all()
+    assert jobs[-1].task_name == "process_document"
+    assert jobs[-1].args == {"document_id": result["id"]}
+
+
+def test_same_file_twice_is_a_duplicate(logged_in: TestClient) -> None:
+    data = receipt_jpeg()
+    [first] = upload(logged_in, data)
+    [second] = upload(logged_in, data, "copie.jpg")
+    assert second == {**first, "duplicate": True}
+
+
+def test_rejects_non_images(logged_in: TestClient) -> None:
+    res = logged_in.post(
+        "/api/documents", files=[("files", ("notes.txt", b"hello world", "text/plain"))]
+    )
+    assert res.status_code == 415
+
+
+def test_upload_requires_login(client: TestClient) -> None:
+    res = client.post("/api/documents", files=[("files", ("t.jpg", receipt_jpeg(), "image/jpeg"))])
+    assert res.status_code == 401
+
+
+def test_process_review_and_validate(logged_in: TestClient) -> None:
+    pytest.importorskip("rapidocr")
+    from justif_api.processing import process
+
+    [result] = upload(logged_in, receipt_jpeg())
+    doc_id = result["id"]
+    with get_sessionmaker()() as db:
+        process(db, uuid.UUID(str(doc_id)))
+
+    detail = logged_in.get(f"/api/documents/{doc_id}").json()
+    assert detail["status"] == "needs_review"
+    fields = detail["fields"]
+    assert fields["total"]["value"] == "10.30"
+    assert fields["date"]["value"] == "2026-11-03"
+    assert fields["supplier_vat"]["value"] == "LU18644983"
+    assert fields["payment_method"]["value"] == "card"
+    assert [(v["rate"], v["base"], v["vat"]) for v in detail["vat_lines"]] == [
+        ("3.00", "10.00", "0.30")
+    ]
+    assert fields["total"]["bbox"] is not None
+
+    for kind in ("display", "thumb"):
+        img = logged_in.get(f"/api/documents/{doc_id}/pages/0/{kind}")
+        assert img.status_code == 200
+        assert Image.open(io.BytesIO(img.content)).getexif() == {}  # metadata stripped
+
+    res = logged_in.patch(
+        f"/api/documents/{doc_id}",
+        json={
+            "fields": {"supplier_name": "Boulangerie Test", "category": "client_gifts"},
+            "validate": True,
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "validated"
+    assert body["fields"]["supplier_name"] == {
+        "value": "Boulangerie Test",
+        "confidence": 1.0,
+        "method": "user",
+        "page_index": body["fields"]["supplier_name"]["page_index"],
+        "bbox": body["fields"]["supplier_name"]["bbox"],
+    }
+    with get_sessionmaker()() as db:
+        assert {c.field for c in db.scalars(select(Correction))} == {"supplier_name", "category"}
+        supplier = db.scalars(select(Supplier)).one()
+        assert (supplier.name, supplier.vat_number, supplier.category) == (
+            "Boulangerie Test",
+            "LU18644983",
+            "client_gifts",
+        )
+
+    # The next receipt from the same supplier is recognised from memory.
+    [second] = upload(logged_in, receipt_jpeg("ticket 2"))
+    with get_sessionmaker()() as db:
+        process(db, uuid.UUID(str(second["id"])))
+    fields = logged_in.get(f"/api/documents/{second['id']}").json()["fields"]
+    assert fields["supplier_name"]["value"] == "Boulangerie Test"
+    assert fields["supplier_name"]["method"] == "memory"
+    assert fields["category"]["value"] == "client_gifts"
+
+
+def test_invalid_edit_is_rejected(logged_in: TestClient) -> None:
+    [result] = upload(logged_in, receipt_jpeg())
+    with get_sessionmaker()() as db:
+        doc = db.get(Document, result["id"])
+        assert doc is not None
+        doc.status = DocumentStatus.NEEDS_REVIEW
+        db.commit()
+    for patch in ({"total": "douze"}, {"date": "31/02/2026"}, {"category": "nope"}):
+        res = logged_in.patch(f"/api/documents/{result['id']}", json={"fields": patch})
+        assert res.status_code == 422, patch
+
+
+def test_other_organization_cannot_see_or_delete(logged_in: TestClient) -> None:
+    with get_sessionmaker()() as db:
+        other = Organization(name="Autre")
+        db.add(other)
+        db.flush()
+        doc = Document(organization_id=other.id, original_filename="secret.jpg")
+        db.add(doc)
+        db.commit()
+        doc_id = doc.id
+    assert logged_in.get(f"/api/documents/{doc_id}").status_code == 404
+    assert logged_in.delete(f"/api/documents/{doc_id}").status_code == 404
+    assert logged_in.get(f"/api/documents/{doc_id}/pages/0/display").status_code == 404
+
+
+def test_delete_removes_document(logged_in: TestClient) -> None:
+    [result] = upload(logged_in, receipt_jpeg())
+    assert logged_in.delete(f"/api/documents/{result['id']}").status_code == 204
+    assert logged_in.get(f"/api/documents/{result['id']}").status_code == 404

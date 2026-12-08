@@ -18,6 +18,8 @@ Open http://localhost:8080 and log in.
 | Folder | What |
 |---|---|
 | `backend/` | FastAPI API, SQLAlchemy models, Alembic migrations, Procrastinate worker (`justif_api.worker`) |
+| `backend/src/justif_api/pipeline/` | Image normalisation (EXIF rotation, metadata stripped), OCR (RapidOCR, PP-OCRv6, CPU), rule-based extraction with a confidence per field, LU rule pack |
+| `backend/scripts/evaluate.py` | Accuracy per field and per confidence level on the labelled photos in `../justif-data` |
 | `frontend/` | React + TypeScript (Vite), served by nginx, which also forwards `/api` to the API |
 | `infra/` | Service config (SeaweedFS S3 storage) |
 | `compose.yaml` | The whole stack: `db` (PostgreSQL 16), `storage` (SeaweedFS, S3 API), `api`, `worker`, `web` |
@@ -29,11 +31,19 @@ Real documents never go in this repo; the test set lives in `../justif-data` (se
 
 ```bash
 docker compose up -d db storage
-cd backend && uv sync && uv run alembic upgrade head && uv run uvicorn justif_api.main:app --reload
+cd backend && uv sync --extra pipeline && uv run alembic upgrade head && uv run uvicorn justif_api.main:app --reload
+cd backend && uv run procrastinate --app=justif_api.worker.app worker   # reads uploaded documents
 cd frontend && npm install && npm run dev      # http://localhost:5173, proxies /api to :8000
 ```
 
 Checks (the same as CI): `make check`.
+
+Extraction quality, after changing the rules: `cd backend && uv run python scripts/evaluate.py -v`
+(`--split test` for the held-out photos; do not tune on them). OCR results are cached in
+`../justif-data/ocr-cache`.
+
+The worker image is the API image plus the `pipeline` extra (OCR models included, about 1 GB);
+the API image stays without it.
 
 ## Deploying on Coolify (`apps` VM, Tailscale only)
 

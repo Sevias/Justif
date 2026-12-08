@@ -1,8 +1,22 @@
 import enum
 import uuid
 from datetime import datetime
+from decimal import Decimal
+from typing import Any
 
-from sqlalchemy import DateTime, Enum, ForeignKey, String, func
+from sqlalchemy import (
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from justif_api.db import Base
@@ -80,7 +94,10 @@ class UserSession(Base):
 
 
 class Document(Base):
+    """One uploaded file. The original in object storage is never modified."""
+
     __tablename__ = "document"
+    __table_args__ = (UniqueConstraint("organization_id", "sha256", name="uq_document_org_sha256"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=_uuid)
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -101,4 +118,108 @@ class Document(Base):
     sha256: Mapped[str | None] = mapped_column(String(64), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    original_key: Mapped[str | None] = mapped_column(String(300))
+    content_type: Mapped[str | None] = mapped_column(String(100))
+    size_bytes: Mapped[int | None] = mapped_column(Integer)
+    error: Mapped[str | None] = mapped_column(Text)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    pages: Mapped[list["Page"]] = relationship(
+        order_by="Page.index", cascade="all, delete-orphan", passive_deletes=True
+    )
+    fields: Mapped[list["ExtractedField"]] = relationship(
+        cascade="all, delete-orphan", passive_deletes=True
+    )
+    vat_lines: Mapped[list["VatLine"]] = relationship(
+        order_by="VatLine.position", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class Page(Base):
+    """A rendered page: display and thumbnail JPEGs (no metadata) and the raw OCR."""
+
+    __tablename__ = "page"
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("document.id", ondelete="CASCADE"), primary_key=True
+    )
+    index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    display_key: Mapped[str] = mapped_column(String(300))
+    thumb_key: Mapped[str] = mapped_column(String(300))
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+    ocr_engine: Mapped[str] = mapped_column(String(50))
+    ocr: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+
+
+class ExtractedField(Base):
+    """Current value of a field. `extracted_value` keeps what the pipeline proposed."""
+
+    __tablename__ = "extracted_field"
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("document.id", ondelete="CASCADE"), primary_key=True
+    )
+    name: Mapped[str] = mapped_column(String(50), primary_key=True)
+    value: Mapped[str | None] = mapped_column(Text)
+    confidence: Mapped[float] = mapped_column(Float)
+    method: Mapped[str] = mapped_column(String(20))  # rule | memory | computed | user
+    extracted_value: Mapped[str | None] = mapped_column(Text)
+    page_index: Mapped[int | None] = mapped_column(Integer)
+    bbox: Mapped[list[float] | None] = mapped_column(JSONB)
+
+
+class VatLine(Base):
+    __tablename__ = "vat_line"
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("document.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    rate: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    base: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    vat: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    confidence: Mapped[float] = mapped_column(Float)
+    bbox: Mapped[list[float] | None] = mapped_column(JSONB)
+
+
+class Correction(Base):
+    """Every manual change, to measure and improve extraction."""
+
+    __tablename__ = "correction"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("document.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("user_account.id", ondelete="SET NULL")
+    )
+    field: Mapped[str] = mapped_column(String(50))
+    old_value: Mapped[str | None] = mapped_column(Text)
+    new_value: Mapped[str | None] = mapped_column(Text)
+    old_confidence: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Supplier(Base):
+    """Supplier memory, learnt from validated documents."""
+
+    __tablename__ = "supplier"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "vat_number", name="uq_supplier_org_vat"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organization.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(200))
+    vat_number: Mapped[str | None] = mapped_column(String(20))
+    category: Mapped[str | None] = mapped_column(String(50))
+    document_count: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

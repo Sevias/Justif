@@ -1,7 +1,9 @@
-import { useQuery } from '@tanstack/react-query'
-import { ApiError, api } from './api.ts'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ApiError, type Me, api } from './api.ts'
+import DocumentView from './DocumentView.tsx'
 import Inbox from './Inbox.tsx'
 import Login from './Login.tsx'
+import { go, useRoute } from './route.ts'
 
 export default function App() {
   const me = useQuery({ queryKey: ['me'], queryFn: api.me })
@@ -9,5 +11,38 @@ export default function App() {
   if (me.isPending) return <p className="center muted">Chargement…</p>
   if (me.error instanceof ApiError && me.error.status === 401) return <Login />
   if (me.error) return <p className="center error">Le serveur ne répond pas. Réessaie plus tard.</p>
-  return <Inbox me={me.data} />
+  return <Shell me={me.data} />
+}
+
+function Shell({ me }: { me: Me }) {
+  const queryClient = useQueryClient()
+  const route = useRoute()
+  const logout = useMutation({
+    mutationFn: api.logout,
+    onSuccess: () => queryClient.clear(),
+  })
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <a
+          className="brand"
+          href="#"
+          onClick={(e) => {
+            e.preventDefault()
+            go({ name: 'inbox' })
+          }}
+        >
+          Justif
+        </a>
+        <span className="muted org">{me.organization.name}</span>
+        <button className="link" onClick={() => logout.mutate()}>
+          Se déconnecter
+        </button>
+      </header>
+      <main className={route.name === 'document' ? 'content wide' : 'content'}>
+        {route.name === 'document' ? <DocumentView id={route.id} /> : <Inbox />}
+      </main>
+    </div>
+  )
 }

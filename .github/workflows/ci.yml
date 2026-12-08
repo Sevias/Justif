@@ -32,7 +32,7 @@ jobs:
             --entrypoint /bin/sh chrislusf/seaweedfs:latest /entrypoint.sh
           for i in $(seq 1 60); do curl -sf http://localhost:8333/status && break; sleep 2; done
       - uses: astral-sh/setup-uv@v7
-      - run: uv sync --frozen
+      - run: uv sync --frozen --extra pipeline
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy src

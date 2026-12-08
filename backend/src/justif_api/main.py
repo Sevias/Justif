@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI, Response, status
 from sqlalchemy import text
 
-from justif_api import auth, documents, storage
+from justif_api import auth, documents, storage, worker
 from justif_api.db import get_engine
 
 log = logging.getLogger("justif")
@@ -17,7 +17,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         storage.ensure_bucket()
     except Exception:  # storage may start after the API; /api/health reports it
         log.warning("Could not reach object storage at startup", exc_info=True)
-    yield
+    # The API only defers jobs: a sync connection pool is enough.
+    worker.app.open()
+    try:
+        yield
+    finally:
+        worker.app.close()
 
 
 app = FastAPI(

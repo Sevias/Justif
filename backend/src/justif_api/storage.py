@@ -32,3 +32,22 @@ def bucket_reachable() -> bool:
     except Exception:
         return False
     return True
+
+
+def put_object(key: str, data: bytes, content_type: str) -> None:
+    s3_client().put_object(
+        Bucket=get_settings().s3_bucket, Key=key, Body=data, ContentType=content_type
+    )
+
+
+def get_object(key: str) -> bytes:
+    body = s3_client().get_object(Bucket=get_settings().s3_bucket, Key=key)["Body"]
+    return bytes(body.read())
+
+
+def delete_prefix(prefix: str) -> None:
+    client = s3_client()
+    bucket = get_settings().s3_bucket
+    listing = client.list_objects_v2(Bucket=bucket, Prefix=prefix)
+    for obj in listing.get("Contents", []):
+        client.delete_object(Bucket=bucket, Key=obj["Key"])

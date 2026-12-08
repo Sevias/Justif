@@ -1,57 +1,148 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type Me, api } from './api.ts'
+import { useRef, useState } from 'react'
+import { type DocumentSummary, api, pageUrl } from './api.ts'
+import { PROCESSING, STATUS_LABELS, formatAmount, formatDate, go } from './route.ts'
 
-const STATUS_LABELS: Record<string, string> = {
-  uploaded: 'Reçu',
-  processing: 'En cours',
-  needs_review: 'À vérifier',
-  validated: 'Validé',
-  exported: 'Exporté',
-  failed: 'Échec',
-  duplicate: 'Doublon',
-}
-
-export default function Inbox({ me }: { me: Me }) {
+export default function Inbox() {
   const queryClient = useQueryClient()
-  const documents = useQuery({ queryKey: ['documents'], queryFn: api.documents })
-  const logout = useMutation({
-    mutationFn: api.logout,
-    onSuccess: () => queryClient.clear(),
+  const documents = useQuery({
+    queryKey: ['documents'],
+    queryFn: api.documents,
+    // Poll while the worker reads new documents.
+    refetchInterval: (q) => (q.state.data?.some((d) => PROCESSING.has(d.status)) ? 1500 : false),
+  })
+  const [notice, setNotice] = useState<string | null>(null)
+  const upload = useMutation({
+    mutationFn: api.upload,
+    onSuccess: (results) => {
+      const dup = results.filter((r) => r.duplicate).length
+      setNotice(dup ? `${dup} fichier(s) déjà présent(s), ignoré(s).` : null)
+      void queryClient.invalidateQueries({ queryKey: ['documents'] })
+    },
   })
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <span className="brand">Justif</span>
-        <span className="muted org">{me.organization.name}</span>
-        <button className="link" onClick={() => logout.mutate()}>
-          Se déconnecter
-        </button>
-      </header>
-      <main className="content">
-        <h2>Boîte de réception</h2>
-        {documents.isPending && <p className="muted">Chargement…</p>}
-        {documents.error && <p className="error">{documents.error.message}</p>}
-        {documents.data?.length === 0 && (
-          <div className="empty card">
-            <p>Aucun justificatif pour l’instant.</p>
-            <p className="muted">L’ajout de photos et de fichiers arrive à la prochaine étape.</p>
-          </div>
-        )}
-        {documents.data && documents.data.length > 0 && (
-          <ul className="doc-list">
-            {documents.data.map((d) => (
-              <li key={d.id} className="card doc">
-                <span>{d.original_filename ?? 'Sans nom'}</span>
-                <span className={`badge ${d.status}`}>{STATUS_LABELS[d.status] ?? d.status}</span>
-                <time className="muted" dateTime={d.created_at}>
-                  {new Date(d.created_at).toLocaleDateString('fr-LU')}
-                </time>
-              </li>
-            ))}
-          </ul>
-        )}
-      </main>
+    <>
+      <UploadBar onFiles={(files) => upload.mutate(files)} busy={upload.isPending} />
+      {upload.isPending && <p className="muted">Envoi en cours…</p>}
+      {upload.error && (
+        <p className="error" role="alert">
+          {upload.error.message}
+        </p>
+      )}
+      {notice && (
+        <p className="muted" role="status">
+          {notice}
+        </p>
+      )}
+
+      <h2>Boîte de réception</h2>
+      {documents.isPending && <p className="muted">Chargement…</p>}
+      {documents.error && <p className="error">{documents.error.message}</p>}
+      {documents.data?.length === 0 && (
+        <div className="empty card">
+          <p>Aucun justificatif pour l’instant.</p>
+          <p className="muted">Prends un ticket en photo ou ajoute des fichiers ci-dessus.</p>
+        </div>
+      )}
+      {documents.data && documents.data.length > 0 && (
+        <ul className="doc-list">
+          {documents.data.map((d) => (
+            <DocumentRow key={d.id} doc={d} />
+          ))}
+        </ul>
+      )}
+    </>
+  )
+}
+
+function UploadBar({ onFiles, busy }: { onFiles: (files: File[]) => void; busy: boolean }) {
+  const camera = useRef<HTMLInputElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = useState(false)
+
+  const take = (list: FileList | null) => {
+    const files = Array.from(list ?? [])
+    if (files.length) onFiles(files)
+  }
+
+  return (
+    <div
+      className={`upload card${dragging ? ' dragging' : ''}`}
+      onDragOver={(e) => {
+        e.preventDefault()
+        setDragging(true)
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault()
+        setDragging(false)
+        take(e.dataTransfer.files)
+      }}
+    >
+      <button type="button" disabled={busy} onClick={() => camera.current?.click()}>
+        Prendre une photo
+      </button>
+      <button type="button" className="secondary" disabled={busy} onClick={() => picker.current?.click()}>
+        Ajouter des fichiers
+      </button>
+      <span className="muted hint">ou glisse tes photos ici (JPEG, PNG, HEIC)</span>
+      <input
+        ref={camera}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        data-testid="camera-input"
+        onChange={(e) => {
+          take(e.target.files)
+          e.target.value = ''
+        }}
+      />
+      <input
+        ref={picker}
+        type="file"
+        accept="image/*,.heic,.heif"
+        multiple
+        hidden
+        data-testid="file-input"
+        onChange={(e) => {
+          take(e.target.files)
+          e.target.value = ''
+        }}
+      />
     </div>
+  )
+}
+
+function DocumentRow({ doc }: { doc: DocumentSummary }) {
+  const busy = PROCESSING.has(doc.status)
+  const total = formatAmount(doc.total, doc.currency)
+  return (
+    <li>
+      <a
+        className="card doc"
+        href={`#/doc/${doc.id}`}
+        onClick={(e) => {
+          e.preventDefault()
+          go({ name: 'document', id: doc.id })
+        }}
+      >
+        {doc.has_thumbnail ? (
+          <img className="thumb" src={pageUrl(doc.id, 'thumb')} alt="" loading="lazy" />
+        ) : (
+          <span className={`thumb placeholder${busy ? ' busy' : ''}`} aria-hidden />
+        )}
+        <span className="doc-main">
+          <strong>{doc.supplier_name ?? doc.original_filename ?? 'Sans nom'}</strong>
+          <span className="muted">
+            {formatDate(doc.date) ?? 'Date ?'}
+            {doc.status === 'needs_review' && doc.to_check > 0 && ` · ${doc.to_check} champ(s) à vérifier`}
+          </span>
+        </span>
+        {total && <span className="amount">{total}</span>}
+        <span className={`badge ${doc.status}`}>{STATUS_LABELS[doc.status] ?? doc.status}</span>
+      </a>
+    </li>
   )
 }
