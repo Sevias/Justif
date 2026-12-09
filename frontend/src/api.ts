@@ -46,6 +46,11 @@ export interface DocumentSummary {
   to_check: number
   has_thumbnail: boolean
   image_version?: number
+  paid_by?: string | null
+  mixed?: boolean
+  pro_total?: string | null
+  owed_to_me?: string | null // paid personally: the company owes this back
+  owed_by_me?: string | null // personal part paid by the company
   source?: string
   source_detail?: string | null
 }
@@ -66,6 +71,29 @@ export interface MailLog {
 }
 
 export type Point = [number, number]
+
+/** A receipt row with an amount, which can be ticked as professional. */
+export interface ReceiptItem {
+  row: number
+  text: string
+  amount: string
+  box: Box
+}
+
+export interface ProSplit {
+  mode: 'lines' | 'manual'
+  lines: { page: number; row: number; rate: string | null; amount: string; text: string }[]
+  total: string
+  vat: { rate: string; base: string; vat: string }[]
+  manual_rate: string | null
+}
+
+export interface SplitIn {
+  mode: 'lines' | 'manual'
+  lines?: { page: number; row: number; rate: string | null }[]
+  total?: string
+  rate?: string | null
+}
 
 export type Box = [number, number, number, number]
 
@@ -98,7 +126,9 @@ export interface DocumentDetail extends DocumentSummary {
     clean_method: string | null
     crop?: Point[] | null // corners of the cleaned image on the original photo
     version?: number
+    items?: ReceiptItem[]
   }[]
+  pro_split?: ProSplit | null
 }
 
 export interface UploadResult {
@@ -116,12 +146,14 @@ export interface Option {
 export interface Options {
   doc_types: Option[]
   payment_methods: Option[]
+  paid_by?: Option[]
   categories: Option[]
 }
 
 export interface DocumentPatch {
   fields?: Record<string, string | null>
   vat_lines?: VatLine[]
+  split?: SplitIn | null
   validate?: boolean
 }
 

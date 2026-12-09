@@ -22,6 +22,7 @@ function useFacets(options: Options | undefined): FacetSpec[] {
       { key: 'month', label: 'Période', labelOf: monthLabel },
       { key: 'type', label: 'Type', labelOf: label(options?.doc_types, 'Type inconnu'), order: order(options?.doc_types) },
       { key: 'cat', label: 'Catégorie', labelOf: label(options?.categories, 'Non classé'), order: order(options?.categories) },
+      { key: 'paid', label: 'Payé par', labelOf: label(options?.paid_by, 'Non précisé'), order: order(options?.paid_by) },
       { key: 'status', label: 'Statut', labelOf: (v) => STATUS_FILTER_LABELS[v] ?? v, order: Object.keys(STATUS_FILTER_LABELS) },
     ]
   }, [options])
@@ -78,6 +79,7 @@ export default function Inbox({ filters }: { filters: Filters }) {
           </span>
         )}
       </div>
+      <Reimbursements docs={shown} onShow={() => setFilters({ ...filters, paid: ['personal'] })} />
       {documents.isPending && <p className="muted">Chargement…</p>}
       {documents.error && <p className="error">{documents.error.message}</p>}
       {documents.data?.length === 0 && (
@@ -102,6 +104,32 @@ export default function Inbox({ filters }: { filters: Filters }) {
         </>
       )}
     </>
+  )
+}
+
+/** What the company owes for receipts paid personally, and the reverse. */
+function Reimbursements({ docs, onShow }: { docs: DocumentSummary[]; onShow: () => void }) {
+  const owed = docs.filter((d) => d.owed_to_me)
+  const toMe = owed.reduce((t, d) => t + Number(d.owed_to_me), 0)
+  const byMe = docs.reduce((t, d) => t + Number(d.owed_by_me ?? 0), 0)
+  if (!owed.length && byMe === 0) return null
+  return (
+    <div className="reimburse card">
+      {owed.length > 0 && (
+        <span>
+          Notes de frais : <strong>{formatAmount(toMe.toFixed(2))}</strong> à te rembourser par la société (
+          {owed.length} justificatif{owed.length > 1 ? 's' : ''}){' '}
+          <button type="button" className="link" onClick={onShow}>
+            Voir
+          </button>
+        </span>
+      )}
+      {byMe > 0 && (
+        <span>
+          Achats perso payés par la société : <strong>{formatAmount(byMe.toFixed(2))}</strong> à lui rembourser
+        </span>
+      )}
+    </div>
   )
 }
 
@@ -241,6 +269,16 @@ function Chips({ doc, label, pick }: { doc: DocumentSummary; label: LabelFn; pic
       >
         {label('cat', cat)}
       </button>
+      {doc.paid_by === 'personal' && (
+        <button type="button" className="chip paid" title="Filtrer : payé par moi" onClick={() => pick('paid', 'personal')}>
+          Note de frais
+        </button>
+      )}
+      {doc.mixed && (
+        <span className="chip mixed" title="Seule une partie est professionnelle">
+          Mixte · pro {formatAmount(doc.pro_total ?? null)}
+        </span>
+      )}
     </span>
   )
 }

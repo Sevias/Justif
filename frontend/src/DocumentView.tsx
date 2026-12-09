@@ -15,6 +15,8 @@ import {
 } from './api.ts'
 import ConfidencePill from './Confidence.tsx'
 import CropEditor from './CropEditor.tsx'
+import { ItemMarks, SplitSection } from './ProSplit.tsx'
+import { defaultRate, initialSplit, toPatch } from './splitState.ts'
 import { confidenceLevel } from './confidenceLevel.ts'
 import { matches } from './filters.ts'
 import { PROCESSING, STATUS_LABELS, formatAmount, formatDate, goInbox, inboxFilters, openDocument } from './route.ts'
@@ -29,6 +31,8 @@ type FieldName =
   | 'doc_type'
   | 'payment_method'
   | 'category'
+  | 'paid_by'
+  | 'card'
 
 interface FieldSpec {
   name: FieldName
@@ -44,11 +48,13 @@ const FIELDS: FieldSpec[] = [
   { name: 'date', label: 'Date', short: 'Date', input: 'date', main: true },
   { name: 'total', label: 'Total TTC', short: 'Total', input: 'amount', main: true },
   { name: 'category', label: 'Catégorie', short: 'Catégorie', input: 'select', options: 'categories', main: true },
+  { name: 'paid_by', label: 'Payé par', short: 'Payé par', input: 'select', options: 'paid_by', main: true },
   { name: 'supplier_vat', label: 'N° TVA fournisseur', short: 'N° TVA', input: 'text' },
   { name: 'doc_number', label: 'N° de pièce', short: 'N° pièce', input: 'text' },
   { name: 'doc_type', label: 'Type', short: 'Type', input: 'select', options: 'doc_types' },
   { name: 'payment_method', label: 'Paiement', short: 'Paiement', input: 'select', options: 'payment_methods' },
   { name: 'currency', label: 'Devise', short: 'Devise', input: 'text' },
+  { name: 'card', label: 'Carte (4 derniers chiffres)', short: 'Carte', input: 'text' },
 ]
 
 const ZOOMS = [1, 1.5, 2, 3]
@@ -165,6 +171,11 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
   const [page, setPage] = useState(0)
   const [zoom, setZoom] = useState(0)
   const [showZones, setShowZones] = useState(true)
+  const initialSplitState = useMemo(() => initialSplit(doc), [doc])
+  const [split, setSplit] = useState(initialSplitState)
+  const splitPatch = toPatch(split)
+  const splitChanged = JSON.stringify(splitPatch) !== JSON.stringify(toPatch(initialSplitState))
+  const ticking = split.mode === 'lines'
   const [saved, setSaved] = useState(false)
   const [showOriginal, setShowOriginal] = useState(false)
   const isPdf = doc.content_type === 'application/pdf'
@@ -235,13 +246,14 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
     Object.entries(values).filter(([k, v]) => v !== initial[k as FieldName]),
   ) as Record<string, string | null>
   const vatChanged = JSON.stringify(vatLines.map(stripLine)) !== JSON.stringify(doc.vat_lines.map(stripLine))
-  const dirty = Object.keys(changedFields).length > 0 || vatChanged
+  const dirty = Object.keys(changedFields).length > 0 || vatChanged || splitChanged
 
   const save = useMutation({
     mutationFn: (validate: boolean) =>
       api.update(doc.id, {
         fields: changedFields,
         ...(vatChanged ? { vat_lines: vatLines.map(stripLine) } : {}),
+        ...(splitChanged ? { split: splitPatch } : {}),
         validate,
       }),
     onSuccess: (updated, validate) => {
@@ -262,6 +274,8 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
         await api.update(doc.id, {
           fields: changedFields,
           ...(vatChanged ? { vat_lines: vatLines.map(stripLine) } : {}),
+          ...(splitChanged ? { split: splitPatch } : {}),
+        ...(splitChanged ? { split: splitPatch } : {}),
           validate: false,
         })
       await api.crop(doc.id, page, quad)
@@ -429,7 +443,22 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
                   }
                   alt={doc.original_filename ?? 'Justificatif'}
                 />
+                {(isPdf || !showOriginal) && ticking && (
+                  <ItemMarks
+                    doc={doc}
+                    page={page}
+                    split={split}
+                    onToggle={(key) => {
+                      setSaved(false)
+                      const lines = { ...split.lines }
+                      if (key in lines) delete lines[key]
+                      else lines[key] = defaultRate(doc)
+                      setSplit({ ...split, lines })
+                    }}
+                  />
+                )}
                 {(isPdf || !showOriginal) &&
+                  !ticking &&
                   zones
                     .filter((z) => z.page === page && (showZones || z.key === active))
                     .map((z) => (
@@ -491,6 +520,18 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
             </p>
           )}
         </section>
+
+        <SplitSection
+          doc={doc}
+          split={split}
+          total={total}
+          paidBy={values.paid_by}
+          onChange={(next) => {
+            setSaved(false)
+            if (next.mode === 'lines') setShowOriginal(false)
+            setSplit(next)
+          }}
+        />
 
         <section className="card group details">
           <button

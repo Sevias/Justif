@@ -155,6 +155,14 @@ PAYMENT_METHODS = {
 }
 
 
+# Who paid: the company (its card or account) or the person, who is then owed the
+# professional part (expense report, "note de frais").
+PAID_BY = {
+    "company": "La société",
+    "personal": "Moi (note de frais)",
+}
+
+
 def valid_vat_number(vat: str) -> bool:
     """Checksum validation for LU, BE and FR VAT numbers (others: format only)."""
     country, digits = vat[:2], vat[2:]

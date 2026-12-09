@@ -122,6 +122,10 @@ class Document(Base):
     # Where it came from: "upload" (web app) or "email" (forwarded to the mailbox).
     source: Mapped[str] = mapped_column(String(20), default="upload", server_default="upload")
     source_detail: Mapped[str | None] = mapped_column(String(300))
+    # Mixed receipt: only part of it is professional. None = all professional.
+    # {"mode": "lines"|"manual", "lines": [{"page", "row", "rate"}], "total": "12.30",
+    #  "vat": [{"rate", "base", "vat"}]}; amounts are recomputed by the API on save.
+    pro_split: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     original_key: Mapped[str | None] = mapped_column(String(300))
     content_type: Mapped[str | None] = mapped_column(String(100))
     size_bytes: Mapped[int | None] = mapped_column(Integer)
@@ -163,6 +167,9 @@ class Page(Base):
     transform: Mapped[list[list[float]] | None] = mapped_column(JSONB)
     # Corners of the cleaned image on the original photo (normalized), for manual cropping.
     crop: Mapped[list[list[float]] | None] = mapped_column(JSONB)
+    # Rows of the receipt that carry an amount, with their box on the cleaned image:
+    # [{"row", "text", "amount", "box"}]; ticked to split a mixed receipt.
+    items: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
     # Bumped whenever the images are re-rendered (busts browser caches).
     image_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
@@ -234,6 +241,23 @@ class Supplier(Base):
     vat_number: Mapped[str | None] = mapped_column(String(20))
     category: Mapped[str | None] = mapped_column(String(50))
     document_count: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class PaymentCard(Base):
+    """Cards seen on payment slips (last four digits), and who they belong to."""
+
+    __tablename__ = "payment_card"
+    __table_args__ = (UniqueConstraint("organization_id", "last4", name="uq_card_org_last4"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organization.id", ondelete="CASCADE"), index=True
+    )
+    last4: Mapped[str] = mapped_column(String(4))
+    paid_by: Mapped[str] = mapped_column(String(20))  # company | personal
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

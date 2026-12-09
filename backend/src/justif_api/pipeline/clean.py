@@ -33,18 +33,26 @@ class Cleaned:
 
     def map_box(self, box: Box, src_size: tuple[int, int]) -> Box | None:
         """Map a normalized box from the original image onto the cleaned image."""
-        sw, sh = src_size
-        x0, y0, x1, y1 = box
-        pts = np.array(
-            [[[x0 * sw, y0 * sh], [x1 * sw, y0 * sh], [x1 * sw, y1 * sh], [x0 * sw, y1 * sh]]]
-        )
-        out = cv2.perspectiveTransform(pts.astype(np.float64), self.transform)[0]
-        w, h = self.image.size
-        nx0, ny0 = out[:, 0].min() / w, out[:, 1].min() / h
-        nx1, ny1 = out[:, 0].max() / w, out[:, 1].max() / h
-        if nx1 <= 0 or ny1 <= 0 or nx0 >= 1 or ny0 >= 1:
-            return None  # cropped away
-        return (max(nx0, 0.0), max(ny0, 0.0), min(nx1, 1.0), min(ny1, 1.0))
+        return map_box(self.transform, box, src_size, self.image.size)
+
+
+def map_box(
+    transform: Matrix, box: Box, src_size: tuple[int, int], out_size: tuple[int, int]
+) -> Box | None:
+    """A normalized box on the original photo, through `transform`, normalized on the
+    output; None when it falls outside (cropped away)."""
+    sw, sh = src_size
+    x0, y0, x1, y1 = box
+    pts = np.array(
+        [[[x0 * sw, y0 * sh], [x1 * sw, y0 * sh], [x1 * sw, y1 * sh], [x0 * sw, y1 * sh]]]
+    )
+    out = cv2.perspectiveTransform(pts.astype(np.float64), transform)[0]
+    w, h = out_size
+    nx0, ny0 = out[:, 0].min() / w, out[:, 1].min() / h
+    nx1, ny1 = out[:, 0].max() / w, out[:, 1].max() / h
+    if nx1 <= 0 or ny1 <= 0 or nx0 >= 1 or ny0 >= 1:
+        return None
+    return (max(nx0, 0.0), max(ny0, 0.0), min(nx1, 1.0), min(ny1, 1.0))
 
 
 # --------------------------------------------------------------- text cluster

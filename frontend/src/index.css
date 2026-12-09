@@ -1219,3 +1219,129 @@ select:focus-visible {
 .mail-log { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 .mail-log .ok { color: #067647; }
 .mail-log .warn { color: #b54708; }
+
+/* Expense reports and mixed receipts */
+.reimburse {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.75rem 1rem;
+  margin-bottom: 0.75rem;
+  background: #f0f6ff;
+  border-color: #c7d4e5;
+}
+
+.chip.paid {
+  background: #f0f6ff;
+  color: var(--accent);
+}
+
+.chip.mixed {
+  background: #fff4e5;
+  color: #93370d;
+  cursor: default;
+}
+
+/* Mixed receipt: rows ticked on the image */
+.item-mark {
+  position: absolute;
+  padding: 0;
+  border: 2px dashed #98a2b3;
+  border-radius: 4px;
+  background: rgb(152 162 179 / 0.08);
+  color: inherit;
+  font-weight: 500;
+}
+
+.item-mark.on {
+  border: 2px solid #12b76a;
+  background: rgb(18 183 106 / 0.18);
+}
+
+.item-mark:hover {
+  background: rgb(31 58 95 / 0.12);
+}
+
+.item-tag {
+  position: absolute;
+  right: calc(100% + 4px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0 0.4rem;
+  border-radius: 4px;
+  background: #98a2b3;
+  color: #fff;
+  font-size: 0.7rem;
+  line-height: 1.35rem;
+  pointer-events: none;
+}
+
+.item-mark.on .item-tag {
+  background: #12b76a;
+}
+
+.toggle.sub {
+  justify-self: start;
+}
+
+.split-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.split-lines li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+}
+
+.split-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.split-lines .amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.split-lines select {
+  padding: 0.3rem 0.4rem;
+}
+
+.split-sum {
+  display: flex;
+  gap: 1.5rem;
+  margin: 0;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.split-sum dt {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.split-sum dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.split-sum .bad dd {
+  color: var(--danger);
+}
+
+.owed {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  background: #f0f6ff;
+  color: var(--accent);
+}

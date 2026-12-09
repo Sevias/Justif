@@ -229,6 +229,46 @@ describe('documents', () => {
     expect(screen.getByRole('button', { name: 'Modifier : Fournisseur' })).toHaveClass('safe')
   })
 
+  it('keeps only the professional rows of a mixed receipt', async () => {
+    window.location.hash = '#/doc/d1'
+    const items = [
+      { row: 4, text: 'HIQ DIESEL 31.05 EUR', amount: '31.05', box: [0.1, 0.5, 0.9, 0.53] },
+      { row: 6, text: 'KINDER BUENO 4.09 EUR', amount: '4.09', box: [0.1, 0.56, 0.9, 0.59] },
+    ]
+    const doc = {
+      ...DOC,
+      pages: [{ ...DOC.pages[0], items }],
+      fields: { ...DOC.fields, paid_by: { value: 'personal', confidence: 0.95, method: 'memory', page_index: null, bbox: null } },
+    }
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith('/auth/me')) return json(200, ME)
+      if (url.endsWith('/documents/options')) return json(200, { ...OPTIONS, paid_by: [{ value: 'personal', label: 'Moi (note de frais)' }] })
+      if (url.endsWith('/documents/d1') && init?.method === 'PATCH') return json(200, doc)
+      if (url.endsWith('/documents/d1')) return json(200, doc)
+      return json(404, {})
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderApp()
+    expect(await screen.findByText(/la société te doit/)).toHaveTextContent('35,14')
+    await userEvent.click(screen.getByRole('button', { name: 'Mixte' }))
+    // Ticking happens on the image: the rows replace the field zones.
+    expect(screen.queryByRole('button', { name: /^Modifier :/ })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Perso : HIQ DIESEL 31.05 EUR' }))
+    expect(screen.getByRole('button', { name: 'Pro : HIQ DIESEL 31.05 EUR' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText(/la société te doit/)).toHaveTextContent('31,05')
+    expect(screen.getByText('Perso', { selector: 'dt' }).nextElementSibling).toHaveTextContent('4,09')
+    // 17 % included in 31.05 -> 4.51 of VAT
+    expect(screen.getByText(/dont TVA/)).toHaveTextContent('4,51')
+    await userEvent.click(screen.getByRole('button', { name: 'Enregistrer' }))
+
+    const patch = fetchMock.mock.calls.find(([, i]) => i?.method === 'PATCH')!
+    expect(JSON.parse(patch[1]!.body as string)).toEqual({
+      fields: {},
+      split: { mode: 'lines', lines: [{ page: 0, row: 4, rate: '17' }] },
+      validate: false,
+    })
+  })
+
   it('switches between the cleaned image and the original photo', async () => {
     window.location.hash = '#/doc/d1'
     vi.stubGlobal(

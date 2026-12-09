@@ -1,13 +1,14 @@
 import type { DocumentSummary } from './api.ts'
 
-export type FacetKey = 'month' | 'type' | 'cat' | 'status'
-export const FACETS: FacetKey[] = ['month', 'type', 'cat', 'status']
+export type FacetKey = 'month' | 'type' | 'cat' | 'paid' | 'status'
+export const FACETS: FacetKey[] = ['month', 'type', 'cat', 'paid', 'status']
 export type View = 'list' | 'cards'
 
 export interface Filters {
   month: string[]
   type: string[]
   cat: string[]
+  paid: string[]
   status: string[]
   q: string
   view: View
@@ -16,7 +17,7 @@ export interface Filters {
 /** Value used for documents where the field is missing ("Sans date", "Non classé"). */
 export const NONE = 'none'
 
-export const EMPTY_FILTERS: Filters = { month: [], type: [], cat: [], status: [], q: '', view: 'list' }
+export const EMPTY_FILTERS: Filters = { month: [], type: [], cat: [], paid: [], status: [], q: '', view: 'list' }
 
 export function parseFilters(query: string): Filters {
   const p = new URLSearchParams(query)
@@ -25,6 +26,7 @@ export function parseFilters(query: string): Filters {
     month: list('month'),
     type: list('type'),
     cat: list('cat'),
+    paid: list('paid'),
     status: list('status'),
     q: p.get('q') ?? '',
     view: p.get('view') === 'cards' ? 'cards' : 'list',
@@ -51,6 +53,8 @@ export function facetValue(d: DocumentSummary, key: FacetKey): string {
       return d.doc_type ?? NONE
     case 'cat':
       return d.category ?? NONE
+    case 'paid':
+      return d.paid_by ?? NONE
     case 'status':
       return d.status === 'uploaded' ? 'processing' : d.status
   }

@@ -4,6 +4,8 @@ import argparse
 import getpass
 import os
 import sys
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,6 +13,13 @@ from sqlalchemy.orm import Session
 from justif_api.db import get_sessionmaker
 from justif_api.models import Membership, Organization, Role, User
 from justif_api.security import hash_password
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
+
+    from justif_api.models import Page
+    from justif_api.pipeline.clean import Box
 
 
 def create_user(email: str, org_name: str, country: str) -> None:
@@ -60,6 +69,8 @@ def clean_images() -> None:
             rebuild_images(db, doc)
         print(f"{len(docs)} document(s) mis à jour.")
         print(f"{fill_crops(db)} recadrage(s) enregistré(s).")
+        print(f"{fill_items(db)} page(s) : lignes d’articles enregistrées.")
+        print(f"{fill_cards(db)} document(s) : carte et payeur ajoutés.")
 
 
 def fill_crops(db: Session) -> int:
@@ -81,6 +92,79 @@ def fill_crops(db: Session) -> int:
         page.crop = [list(p) for p in quad]
     db.commit()
     return len(pages)
+
+
+def fill_items(db: Session) -> int:
+    """Item rows (for mixed receipts) of pages processed before they existed."""
+    import numpy as np
+
+    from justif_api import storage
+    from justif_api.models import Document, Page
+    from justif_api.pipeline.images import open_image
+    from justif_api.pipeline.ocr import OcrLine
+    from justif_api.processing import _items
+
+    pages = db.scalars(select(Page).where(Page.items.is_(None))).all()
+    for page in pages:
+        lines = [OcrLine.from_json(d) for d in page.ocr]
+        doc = db.get(Document, page.document_id)
+        if page.transform is None or doc is None or doc.original_key is None:
+            page.items = _items(lines)  # boxes already on the image shown
+            continue
+        src = open_image(storage.get_object(doc.original_key)).size
+        page.items = _items(lines, _shown_mapper(np.array(page.transform), src, page))
+    db.commit()
+    return len(pages)
+
+
+def fill_cards(db: Session) -> int:
+    """Card and "paid by" fields for documents read before they existed (stored OCR;
+    the other fields are left alone)."""
+    from justif_api.models import Document, ExtractedField, Page, PaymentCard
+    from justif_api.pipeline.extract import Context, extract_card, extract_paid_by, group_rows
+    from justif_api.pipeline.extract import Field as Read
+    from justif_api.pipeline.ocr import OcrLine
+
+    done = 0
+    docs = db.scalars(select(Document).join(Page).where(Page.index == 0)).unique().all()
+    for doc in docs:
+        names = {f.name: f for f in doc.fields}
+        if "card" in names or "paid_by" in names:
+            continue
+        cards = db.scalars(
+            select(PaymentCard).where(PaymentCard.organization_id == doc.organization_id)
+        )
+        ctx = Context(cards={c.last4: c.paid_by for c in cards})
+        card = Read(None, 0.0)
+        for page in sorted(doc.pages, key=lambda p: p.index):
+            card = extract_card(group_rows([OcrLine.from_json(d) for d in page.ocr]))
+            if card.value:
+                break
+        payment = names.get("payment_method")
+        paid = extract_paid_by(card, Read(payment.value if payment else None, 0.0), ctx)
+        for name, f in (("card", card), ("paid_by", paid)):
+            doc.fields.append(
+                ExtractedField(
+                    document_id=doc.id,
+                    name=name,
+                    value=f.value,
+                    extracted_value=f.value,
+                    confidence=round(f.confidence, 3),
+                    method=f.method,
+                )
+            )
+        done += 1
+    db.commit()
+    return done
+
+
+def _shown_mapper(
+    m: "NDArray[np.float64]", src: tuple[int, int], page: "Page"
+) -> "Callable[[Box], Box | None]":
+    from justif_api.pipeline.clean import map_box
+
+    out = (page.width, page.height)
+    return lambda box: map_box(m, box, src, out)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ ship it, only the worker image does.
 
 import logging
 import uuid
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,7 @@ from justif_api.models import (
     ExtractedField,
     Organization,
     Page,
+    PaymentCard,
     Supplier,
     VatLine,
 )
@@ -46,11 +48,13 @@ def extraction_context(db: Session, org: Organization) -> "object":
     from justif_api.pipeline.extract import Context, SupplierHint
 
     suppliers = db.scalars(select(Supplier).where(Supplier.organization_id == org.id))
+    cards = db.scalars(select(PaymentCard).where(PaymentCard.organization_id == org.id))
     return Context(
         own_vat_numbers=frozenset({org.vat_number} if org.vat_number else set()),
         own_names=(org.name,),
         suppliers=tuple(SupplierHint(s.name, s.vat_number, s.category) for s in suppliers),
         today=date.today(),
+        cards={c.last4: c.paid_by for c in cards},
     )
 
 
@@ -132,6 +136,7 @@ def process(db: Session, document_id: uuid.UUID) -> None:
                 else ("pdf" if source.kind == "pdf" else "none"),
                 transform=cleaned.transform.tolist() if cleaned else None,
                 crop=_crop_of(cleaned, image.size),
+                items=_items(lines, _mapper(cleaned, image.size)),
             )
         )
         page_lines.append(lines)
@@ -224,6 +229,7 @@ def rebuild_images(db: Session, doc: Document) -> bool:
     page.clean_method = cleaned.method
     page.transform = cleaned.transform.tolist()
     page.crop = _crop_of(cleaned, image.size)
+    page.items = _items(lines, _mapper(cleaned, image.size))
     page.image_version += 1
     if previous is None:  # boxes were relative to the original photo until now
         items: list[ExtractedField | VatLine] = [*doc.fields, *doc.vat_lines]
@@ -234,6 +240,26 @@ def rebuild_images(db: Session, doc: Document) -> bool:
                 item.bbox = list(mapped) if mapped else None
     db.commit()
     return True
+
+
+def _items(
+    lines: list["OcrLine"], to_shown: Callable[[Box], Box | None] | None = None
+) -> list[dict[str, object]]:
+    """Receipt rows with an amount, boxed on the image people see."""
+    from justif_api.pipeline.extract import receipt_items
+
+    out = []
+    for item in receipt_items(lines):
+        box = to_shown(item["box"]) if to_shown else item["box"]
+        if box is not None:  # else cropped away
+            out.append({**item, "box": [round(v, 5) for v in box]})
+    return out
+
+
+def _mapper(
+    cleaned: "Cleaned | None", src_size: tuple[int, int]
+) -> Callable[[Box], Box | None] | None:
+    return (lambda b: cleaned.map_box(b, src_size)) if cleaned else None
 
 
 def _crop_of(cleaned: "Cleaned | None", src_size: tuple[int, int]) -> list[list[float]] | None:
@@ -278,5 +304,6 @@ def recrop(db: Session, doc: Document, index: int, quad: list[list[float]] | Non
     page.clean_method = cleaned.method
     page.transform = cleaned.transform.tolist()
     page.crop = _crop_of(cleaned, image.size)
+    page.items = _items([OcrLine.from_json(d) for d in page.ocr], _mapper(cleaned, image.size))
     page.image_version += 1
     db.commit()

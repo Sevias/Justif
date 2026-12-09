@@ -28,6 +28,8 @@ FIELD_NAMES = (
     "currency",
     "payment_method",
     "category",
+    "card",
+    "paid_by",
 )
 
 
@@ -77,6 +79,8 @@ class Context:
     own_names: tuple[str, ...] = ()
     suppliers: tuple[SupplierHint, ...] = ()
     today: date = field(default_factory=date.today)
+    # Cards already seen, by last four digits: "company" or "personal".
+    cards: dict[str, str] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------- text helpers
@@ -331,6 +335,55 @@ def reconcile(total: Field, total_candidates: list[Decimal], lines: list[VatLine
         total.confidence = max(total.confidence - 0.25, 0.1)
         for ln in lines:
             ln.confidence = max(ln.confidence - 0.25, 0.1)
+
+
+# ---------------------------------------------------------------------- items
+
+# Rows that sum up rather than sell something: totals, VAT, payment, change.
+_SUMMARY_ROW = re.compile(
+    r"total|tva|\bvat\b|mwst|btw|\bnet\b|netto|base|\bht\b|htva|ttc|a payer|solde|rendu|"
+    r"monnaie|change|paiement|payment|visa|master|maestro|bancontact|carte|card|cash|"
+    r"especes|\beft\b|montant|brut|\d\s*%|remise globale"
+)
+
+
+_VOLUME = re.compile(r"volume|litre|\bltr\b")
+
+# Fuel volume rows quote the price per litre: "30,49 l x 1,764 EUR/l".
+_UNIT_PRICE = re.compile(r"\d[.,]\d{3}\s*(?:eur|€)?\s*/")
+
+
+def _adds_up(amounts: list[Decimal]) -> bool:
+    if len(amounts) < 3:
+        return False
+    for a in amounts:
+        for b in amounts:
+            if a < b and q(a + b) in amounts:
+                return True
+            if float(a) in ALL_RATES and a != b and any(_vat_ok(b, v, a) for v in amounts):
+                return True
+    return False
+
+
+def receipt_items(lines: list[OcrLine]) -> list[dict[str, Any]]:
+    """The rows of one page that sell something, with their amount (last one on the
+    row): what a person ticks to keep only the professional part of a receipt."""
+    out = []
+    label_above = False  # a "TOTAL" label whose value is printed on the next row
+    for i, row in enumerate(group_rows(lines)):
+        after_label, label_above = label_above, False
+        if _SUMMARY_ROW.search(row.folded):
+            label_above = not amounts_in(row.text)
+            continue
+        if after_label or _VOLUME.search(row.folded):
+            continue
+        amounts = amounts_in(row.text)
+        if not amounts or amounts[-1] == 0 or _UNIT_PRICE.search(row.folded):
+            continue
+        if _adds_up(amounts):
+            continue  # "53,26  8,02  61,28" or a VAT table row: a summary
+        out.append({"row": i, "text": row.text[:120], "amount": str(amounts[-1]), "box": row.box})
+    return out
 
 
 # ----------------------------------------------------------------------- date
@@ -590,6 +643,33 @@ def extract_payment(text: str) -> Field:
     return Field(None, 0.0)
 
 
+# Masked card number on the payment slip: "494036******4810", "XXXXXXXXXXXX4810",
+# "**** **** **** 4810".
+_CARD = re.compile(r"(?:[\dX*•]{2,6}[\s-]?)?(?:[X*•][\s-]?){4,}(\d{4})(?!\d)", re.IGNORECASE)
+
+
+_CARD_NOT = re.compile(r"merchant|commer|terminal|\b(?:t|m)?id\b|stan|autor|iban|compte")
+
+
+def extract_card(rows: list[Row]) -> Field:
+    for row in rows:
+        if _CARD_NOT.search(row.folded):
+            continue
+        m = _CARD.search(row.text)
+        if m:
+            return Field(m.group(1), 0.9 * row.score, "rule", row.box)
+    return Field(None, 0.0)
+
+
+def extract_paid_by(card: Field, payment: Field, ctx: Context) -> Field:
+    """The company or the person: from the cards already seen, else a guess from cash."""
+    if card.value and card.value in ctx.cards:
+        return Field(ctx.cards[card.value], 0.95, "memory")
+    if payment.value == "cash":
+        return Field("personal", 0.6)  # out of one's pocket, unless there is a petty cash
+    return Field(None, 0.0)
+
+
 def extract_currency(text: str) -> Field:
     if re.search(r"€|\beur\b|euro", text):
         return Field("EUR", 0.95)
@@ -645,6 +725,8 @@ def extract(lines: list[OcrLine], ctx: Context | None = None) -> Extraction:
         supplier_name = extract_supplier_name(rows, ctx)
 
     doc_type = extract_doc_type(full)
+    payment = extract_payment(full)
+    card = extract_card(rows)
     fields = {
         "doc_type": doc_type,
         "supplier_name": supplier_name,
@@ -653,7 +735,9 @@ def extract(lines: list[OcrLine], ctx: Context | None = None) -> Extraction:
         "doc_number": extract_doc_number(rows),
         "total": total,
         "currency": extract_currency(full),
-        "payment_method": extract_payment(full),
+        "payment_method": payment,
         "category": extract_category(full, doc_type.value, hint),
+        "card": card,
+        "paid_by": extract_paid_by(card, payment, ctx),
     }
     return Extraction(fields, vat_lines)

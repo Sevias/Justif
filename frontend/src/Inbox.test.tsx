@@ -146,6 +146,31 @@ describe('inbox filters', () => {
   })
 })
 
+describe('expense reports', () => {
+  it('sums what the company owes for receipts paid personally', async () => {
+    const owed = [
+      { ...doc('n1', 'Esso', '2026-11-02', 'receipt', 'fuel'), paid_by: 'personal', owed_to_me: '47.38' },
+      { ...doc('n2', 'Cactus', '2026-11-03', 'receipt', 'office'), paid_by: 'personal', mixed: true, pro_total: '12.00', owed_to_me: '12.00' },
+    ]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url.endsWith('/auth/me')) return json(ME)
+        if (url.endsWith('/documents/options')) return json(OPTIONS)
+        if (url.endsWith('/documents')) return json([...DOCS, ...owed])
+        return json({})
+      }),
+    )
+    renderApp()
+    const box = await screen.findByText(/Notes de frais/)
+    expect(box).toHaveTextContent('59,38')
+    expect(box).toHaveTextContent('2 justificatifs')
+    expect(screen.getByText(/Mixte · pro/)).toHaveTextContent('12,00')
+    await userEvent.click(within(box).getByRole('button', { name: 'Voir' }))
+    expect(window.location.hash).toContain('paid=personal')
+  })
+})
+
 describe('email ingestion', () => {
   it('shows the forwarding address and why a message was refused', async () => {
     renderApp()

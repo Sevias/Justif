@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
@@ -17,10 +17,18 @@ from justif_api.models import (
     Document,
     DocumentStatus,
     ExtractedField,
+    PaymentCard,
     Supplier,
     VatLine,
 )
-from justif_api.pipeline.rules import CATEGORIES, CATEGORY_BY_KEY, DOC_TYPES, PAYMENT_METHODS
+from justif_api.pipeline.rules import (
+    CATEGORIES,
+    CATEGORY_BY_KEY,
+    DOC_TYPES,
+    PAID_BY,
+    PAYMENT_METHODS,
+)
+from justif_api.split import SplitError, SplitIn, amounts, compute_split
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -34,6 +42,8 @@ EDITABLE_FIELDS = (
     "currency",
     "payment_method",
     "category",
+    "card",
+    "paid_by",
 )
 
 
@@ -64,6 +74,7 @@ class PageOut(BaseModel):
     clean_method: str | None
     crop: list[list[float]] | None = None
     version: int = 0
+    items: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class DocumentOut(BaseModel):
@@ -80,6 +91,11 @@ class DocumentOut(BaseModel):
     to_check: int = 0  # fields below the "safe" threshold
     source: str = "upload"
     source_detail: str | None = None
+    paid_by: str | None = None
+    mixed: bool = False  # only part of it is professional
+    pro_total: Decimal | None = None
+    owed_to_me: Decimal | None = None  # paid personally: the company owes this back
+    owed_by_me: Decimal | None = None  # personal part paid by the company
     has_thumbnail: bool = False
     image_version: int = 0
 
@@ -87,6 +103,7 @@ class DocumentOut(BaseModel):
 class DocumentDetail(DocumentOut):
     error: str | None
     content_type: str | None
+    pro_split: dict[str, Any] | None
     fields: dict[str, FieldOut]
     vat_lines: list[VatLineIO]
     pages: list[PageOut]
@@ -101,6 +118,8 @@ class UploadResult(BaseModel):
 class DocumentPatch(BaseModel):
     fields: dict[str, str | None] = Field(default_factory=dict)
     vat_lines: list[VatLineIO] | None = None
+    # Mixed receipt; null makes the whole document professional again (absent: unchanged).
+    split: SplitIn | None = None
     validate_document: bool = Field(default=False, alias="validate")
 
 
@@ -113,6 +132,7 @@ class Option(BaseModel):
 class Options(BaseModel):
     doc_types: list[Option]
     payment_methods: list[Option]
+    paid_by: list[Option]
     categories: list[Option]
 
 
@@ -121,6 +141,7 @@ SAFE = 0.85
 
 def _summary(doc: Document) -> DocumentOut:
     f = {x.name: x for x in doc.fields}
+    split = amounts(doc)
     return DocumentOut(
         id=str(doc.id),
         status=doc.status.value,
@@ -140,6 +161,11 @@ def _summary(doc: Document) -> DocumentOut:
         image_version=doc.pages[0].image_version if doc.pages else 0,
         source=doc.source,
         source_detail=doc.source_detail,
+        paid_by=f["paid_by"].value if "paid_by" in f else None,
+        mixed=doc.pro_split is not None,
+        pro_total=split["pro"],
+        owed_to_me=split["owed_to_me"],
+        owed_by_me=split["owed_by_me"],
     )
 
 
@@ -148,6 +174,7 @@ def _detail(doc: Document) -> DocumentDetail:
         **_summary(doc).model_dump(),
         error=doc.error,
         content_type=doc.content_type,
+        pro_split=doc.pro_split,
         fields={
             x.name: FieldOut(
                 value=x.value,
@@ -177,6 +204,7 @@ def _detail(doc: Document) -> DocumentDetail:
                 clean_method=p.clean_method,
                 crop=p.crop,
                 version=p.image_version,
+                items=p.items or [],
             )
             for p in doc.pages
         ],
@@ -204,6 +232,7 @@ def options(_: Authenticated) -> Options:
     return Options(
         doc_types=[Option(value=k, label=v) for k, v in DOC_TYPES.items()],
         payment_methods=[Option(value=k, label=v) for k, v in PAYMENT_METHODS.items()],
+        paid_by=[Option(value=k, label=v) for k, v in PAID_BY.items()],
         categories=[Option(value=c.key, label=c.label, hint=c.pcn) for c in CATEGORIES],
     )
 
@@ -314,6 +343,10 @@ def _clean(name: str, value: str | None) -> str | None:
         raise bad
     if name == "payment_method" and value not in PAYMENT_METHODS:
         raise bad
+    if name == "paid_by" and value not in PAID_BY:
+        raise bad
+    if name == "card" and not (len(value) == 4 and value.isdigit()):
+        raise bad
     if name == "category" and value not in CATEGORY_BY_KEY:
         raise bad
     if name == "supplier_vat":
@@ -321,6 +354,23 @@ def _clean(name: str, value: str | None) -> str | None:
     if name == "currency":
         return value.upper()[:3]
     return value[:300]
+
+
+def _remember_card(db: Session, doc: Document) -> None:
+    """Next receipts paid with this card will know who paid."""
+    f = {x.name: x.value for x in doc.fields}
+    last4, paid_by = f.get("card"), f.get("paid_by")
+    if not last4 or not paid_by:
+        return
+    card = db.scalars(
+        select(PaymentCard).where(
+            PaymentCard.organization_id == doc.organization_id, PaymentCard.last4 == last4
+        )
+    ).first()
+    if card is None:
+        db.add(PaymentCard(organization_id=doc.organization_id, last4=last4, paid_by=paid_by))
+    else:
+        card.paid_by = paid_by
 
 
 def _remember_supplier(db: Session, doc: Document) -> None:
@@ -396,10 +446,27 @@ def update_document(
                         bbox=v.bbox,
                     )
                 )
+    if "split" in patch.model_fields_set:
+        try:
+            new_split = compute_split(doc, patch.split) if patch.split else None
+        except SplitError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+        if new_split != doc.pro_split:
+            db.add(
+                Correction(
+                    document_id=doc.id,
+                    user_id=current.user.id,
+                    field="pro_split",
+                    old_value=(doc.pro_split or {}).get("total"),
+                    new_value=(new_split or {}).get("total"),
+                )
+            )
+            doc.pro_split = new_split
     if patch.validate_document:
         doc.status = DocumentStatus.VALIDATED
         doc.validated_at = datetime.now(UTC)
         _remember_supplier(db, doc)
+        _remember_card(db, doc)
     db.commit()
     db.refresh(doc)
     return _detail(doc)
