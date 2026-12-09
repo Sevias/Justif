@@ -185,10 +185,11 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
 
   const fieldInfo = (name: FieldName): FieldInfo =>
     values[name] === initial[name] ? doc.fields[name] : edited(values[name])
-  const needsCheck = (f: FieldInfo) => ['check', 'doubt'].includes(confidenceLevel(f, validated).key)
-  const detailsToCheck = FIELDS.filter((f) => !f.main && needsCheck(fieldInfo(f.name))).length
+  const needsCheck = (f: FieldInfo, name: string) =>
+    ['check', 'doubt'].includes(confidenceLevel(f, validated, name).key)
+  const detailsToCheck = FIELDS.filter((f) => !f.main && needsCheck(fieldInfo(f.name), f.name)).length
   const [detailsOpen, setDetailsOpen] = useState(() => detailsToCheck > 0)
-  const toCheck = FIELDS.filter((f) => needsCheck(fieldInfo(f.name))).length
+  const toCheck = FIELDS.filter((f) => needsCheck(fieldInfo(f.name), f.name)).length
 
   const zones: Zone[] = [
     ...FIELDS.flatMap((spec) => {
@@ -201,7 +202,7 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
           inputId: `field-${spec.name}`,
           page: f.page_index ?? 0,
           box: f.bbox,
-          level: confidenceLevel(fieldInfo(spec.name), validated).key,
+          level: confidenceLevel(fieldInfo(spec.name), validated, spec.name).key,
           detail: !spec.main,
         },
       ]
@@ -215,7 +216,7 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
               inputId: `vat-${i}-base`,
               page: l.page_index ?? 0,
               box: l.bbox,
-              level: confidenceLevel(vatInfo(l), validated).key,
+              level: confidenceLevel(vatInfo(l), validated, 'vat').key,
               detail: false,
             },
           ]
@@ -618,12 +619,12 @@ function FieldInput({
   onFocus: () => void
 }) {
   const id = `field-${spec.name}`
-  const level = confidenceLevel(field, validated).key
+  const level = confidenceLevel(field, validated, spec.name).key
   return (
     <div className={`field level-${level}`}>
       <div className="field-head">
         <label htmlFor={id}>{spec.label}</label>
-        <ConfidencePill field={field} validated={validated} />
+        <ConfidencePill field={field} name={spec.name} validated={validated} />
       </div>
       {spec.input === 'select' ? (
         <select id={id} value={value} onChange={(e) => onChange(e.target.value)} onFocus={onFocus}>
@@ -631,7 +632,6 @@ function FieldInput({
           {options?.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
-              {o.hint ? ` (${o.hint})` : ''}
             </option>
           ))}
         </select>
@@ -693,7 +693,7 @@ function VatTable({
                   </td>
                 ))}
                 <td>
-                  <ConfidencePill field={vatInfo(l)} validated={validated} />
+                  <ConfidencePill field={vatInfo(l)} name="vat" validated={validated} />
                 </td>
                 <td>
                   <button

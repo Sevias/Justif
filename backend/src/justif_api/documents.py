@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from justif_api import storage
 from justif_api.auth import Authenticated, DbSession
+from justif_api.confidence import is_safe
 from justif_api.ingest import (
     MAX_BYTES,
     IngestedStatement,
@@ -146,9 +147,6 @@ class Options(BaseModel):
     categories: list[Option]
 
 
-SAFE = 0.85
-
-
 def _summary(doc: Document) -> DocumentOut:
     f = {x.name: x for x in doc.fields}
     split = amounts(doc)
@@ -171,7 +169,7 @@ def _summary(doc: Document) -> DocumentOut:
         # Once validated, every value was confirmed by a person.
         to_check=0
         if doc.status in (DocumentStatus.VALIDATED, DocumentStatus.EXPORTED)
-        else sum(1 for x in doc.fields if x.confidence < SAFE),
+        else sum(1 for x in doc.fields if x.value and not is_safe(x.name, x.confidence)),
         has_thumbnail=bool(doc.pages),
         image_version=doc.pages[0].image_version if doc.pages else 0,
         source=doc.source,
