@@ -163,6 +163,28 @@ export interface DocumentPatch {
   validate?: boolean
 }
 
+// ------------------------------------------------------------------ profile
+
+export interface Profile {
+  email: string
+  role: 'owner' | 'member' | 'accountant'
+  created_at: string
+  other_sessions: number
+  organization_name: string
+  organization_vat: string | null
+  country: string
+  members: { email: string; role: string }[]
+}
+
+export const account = {
+  profile: () => request<Profile>('/auth/profile'),
+  changePassword: (current_password: string, new_password: string) =>
+    request<Profile>('/auth/password', { method: 'PUT', body: JSON.stringify({ current_password, new_password }) }),
+  closeOtherSessions: () => request<Profile>('/auth/sessions/close-others', { method: 'POST' }),
+  updateOrganization: (name: string, vat_number: string | null) =>
+    request<Profile>('/auth/organization', { method: 'PUT', body: JSON.stringify({ name, vat_number }) }),
+}
+
 // ------------------------------------------------------------------ banking
 
 export interface Account {

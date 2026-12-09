@@ -4,6 +4,7 @@ import Bank from './Bank.tsx'
 import DocumentView from './DocumentView.tsx'
 import Inbox from './Inbox.tsx'
 import Login from './Login.tsx'
+import ProfilePage from './Profile.tsx'
 import { goInbox, useRoute } from './route.ts'
 
 export default function App() {
@@ -37,7 +38,7 @@ function Shell({ me }: { me: Me }) {
           Justif
         </a>
         <nav className="nav" aria-label="Sections">
-          <a href="#/" aria-current={route.name !== 'bank' ? 'page' : undefined}>
+          <a href="#/" aria-current={route.name === 'inbox' || route.name === 'document' ? 'page' : undefined}>
             Justificatifs
           </a>
           <a href="#/banque" aria-current={route.name === 'bank' ? 'page' : undefined}>
@@ -45,6 +46,9 @@ function Shell({ me }: { me: Me }) {
           </a>
         </nav>
         <span className="muted org">{me.organization.name}</span>
+        <a className="link profile-link" href="#/profil" aria-current={route.name === 'profile' ? 'page' : undefined}>
+          Mon compte
+        </a>
         <button className="link" onClick={() => logout.mutate()}>
           Se déconnecter
         </button>
@@ -54,6 +58,8 @@ function Shell({ me }: { me: Me }) {
           <DocumentView id={route.id} />
         ) : route.name === 'bank' ? (
           <Bank />
+        ) : route.name === 'profile' ? (
+          <ProfilePage />
         ) : (
           <Inbox filters={route.filters} />
         )}
