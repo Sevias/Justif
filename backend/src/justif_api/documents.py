@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -62,6 +62,8 @@ class PageOut(BaseModel):
     width: int
     height: int
     clean_method: str | None
+    crop: list[list[float]] | None = None
+    version: int = 0
 
 
 class DocumentOut(BaseModel):
@@ -79,6 +81,7 @@ class DocumentOut(BaseModel):
     source: str = "upload"
     source_detail: str | None = None
     has_thumbnail: bool = False
+    image_version: int = 0
 
 
 class DocumentDetail(DocumentOut):
@@ -131,6 +134,7 @@ def _summary(doc: Document) -> DocumentOut:
         category=f["category"].value if "category" in f else None,
         to_check=sum(1 for x in doc.fields if x.confidence < SAFE),
         has_thumbnail=bool(doc.pages),
+        image_version=doc.pages[0].image_version if doc.pages else 0,
         source=doc.source,
         source_detail=doc.source_detail,
     )
@@ -163,7 +167,14 @@ def _detail(doc: Document) -> DocumentDetail:
             for v in doc.vat_lines
         ],
         pages=[
-            PageOut(index=p.index, width=p.width, height=p.height, clean_method=p.clean_method)
+            PageOut(
+                index=p.index,
+                width=p.width,
+                height=p.height,
+                clean_method=p.clean_method,
+                crop=p.crop,
+                version=p.image_version,
+            )
             for p in doc.pages
         ],
     )
@@ -275,7 +286,9 @@ def original_pdf(document_id: uuid.UUID, current: Authenticated, db: DbSession) 
     return Response(
         storage.get_object(doc.original_key),
         media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename=\"justif.pdf\"; filename*=UTF-8''{name}"},
+        headers={
+            "Content-Disposition": f"attachment; filename=\"justif.pdf\"; filename*=UTF-8''{name}"
+        },
     )
 
 
@@ -395,6 +408,55 @@ def reprocess_document(document_id: uuid.UUID, current: Authenticated, db: DbSes
     doc.status = DocumentStatus.UPLOADED
     db.commit()
     defer_processing(doc.id)
+
+
+class CropIn(BaseModel):
+    # Four corners on the original photo (normalized): top-left, top-right, bottom-right,
+    # bottom-left of the result. None = back to the automatic crop.
+    quad: list[tuple[float, float]] | None = Field(default=None, min_length=4, max_length=4)
+
+    @field_validator("quad")
+    @classmethod
+    def _check(cls, quad: list[tuple[float, float]] | None) -> list[tuple[float, float]] | None:
+        if quad is None:
+            return None
+        if any(not (-0.01 <= v <= 1.01) for pt in quad for v in pt):
+            raise ValueError("coins hors de l’image")
+        quad = [(min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0)) for x, y in quad]
+        # Shoelace area; the corners must enclose a real part of the photo.
+        area = 0.5 * abs(
+            sum(quad[i][0] * quad[i - 3][1] - quad[i - 3][0] * quad[i][1] for i in range(4))
+        )
+        if area < 0.01:
+            raise ValueError("zone trop petite")
+        return quad
+
+
+@router.put("/{document_id}/pages/{index}/crop", status_code=status.HTTP_202_ACCEPTED)
+def crop_page(
+    document_id: uuid.UUID, index: int, body: CropIn, current: Authenticated, db: DbSession
+) -> None:
+    """Re-crop a photo by hand (perspective and quarter turns included), in the worker."""
+    from justif_api.worker import recrop_page
+
+    doc = _get_doc(db, current, document_id)
+    if doc.content_type == "application/pdf":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Les PDF ne se recadrent pas")
+    if doc.status in (DocumentStatus.UPLOADED, DocumentStatus.PROCESSING):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Traitement en cours, réessaie dans un instant"
+        )
+    if not any(p.index == index for p in doc.pages):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Page inconnue")
+    previous = doc.status
+    doc.status = DocumentStatus.PROCESSING
+    db.commit()
+    recrop_page.defer(
+        document_id=str(doc.id),
+        index=index,
+        quad=[list(p) for p in body.quad] if body.quad else None,
+        status=str(previous),
+    )
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

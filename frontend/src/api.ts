@@ -45,6 +45,7 @@ export interface DocumentSummary {
   category: string | null
   to_check: number
   has_thumbnail: boolean
+  image_version?: number
   source?: string
   source_detail?: string | null
 }
@@ -63,6 +64,8 @@ export interface MailLog {
   document_count: number
   created_at: string
 }
+
+export type Point = [number, number]
 
 export type Box = [number, number, number, number]
 
@@ -88,7 +91,14 @@ export interface DocumentDetail extends DocumentSummary {
   content_type: string | null
   fields: Record<string, ExtractedField>
   vat_lines: VatLine[]
-  pages: { index: number; width: number; height: number; clean_method: string | null }[]
+  pages: {
+    index: number
+    width: number
+    height: number
+    clean_method: string | null
+    crop?: Point[] | null // corners of the cleaned image on the original photo
+    version?: number
+  }[]
 }
 
 export interface UploadResult {
@@ -117,8 +127,8 @@ export interface DocumentPatch {
 
 export const pdfUrl = (id: string) => `/api/documents/${id}/file`
 
-export const pageUrl = (id: string, kind: 'display' | 'thumb' | 'original' | 'archive', index = 0) =>
-  `/api/documents/${id}/pages/${index}/${kind}`
+export const pageUrl = (id: string, kind: 'display' | 'thumb' | 'original' | 'archive', index = 0, version = 0) =>
+  `/api/documents/${id}/pages/${index}/${kind}${version ? `?v=${version}` : ''}`
 
 export const api = {
   me: () => request<Me>('/auth/me'),
@@ -139,4 +149,6 @@ export const api = {
     request<DocumentDetail>(`/documents/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   reprocess: (id: string) => request<void>(`/documents/${id}/reprocess`, { method: 'POST' }),
   remove: (id: string) => request<void>(`/documents/${id}`, { method: 'DELETE' }),
+  crop: (id: string, index: number, quad: Point[] | null) =>
+    request<void>(`/documents/${id}/pages/${index}/crop`, { method: 'PUT', body: JSON.stringify({ quad }) }),
 }

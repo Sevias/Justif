@@ -43,6 +43,31 @@ def process_document(document_id: str) -> None:
             raise exc
 
 
+@app.task(name="recrop_page", queue="documents", retry=0)
+def recrop_page(document_id: str, index: int, quad: list[list[float]] | None, status: str) -> None:
+    """Re-render a page after a manual crop; the document returns to `status`."""
+    from justif_api.db import get_sessionmaker
+    from justif_api.models import Document, DocumentStatus
+    from justif_api.processing import recrop
+
+    with get_sessionmaker()() as db:
+        doc = db.get(Document, uuid.UUID(document_id))
+        if doc is None:
+            return
+        try:
+            recrop(db, doc, index, quad)
+            doc.error = None
+        except Exception:
+            db.rollback()
+            log.exception("recrop failed for %s", document_id)
+            doc = db.get(Document, uuid.UUID(document_id))
+            if doc is None:
+                return
+            doc.error = "Le recadrage a échoué ; l’image précédente est conservée."
+        doc.status = DocumentStatus(status)
+        db.commit()
+
+
 @app.periodic(cron="* * * * *")
 @app.task(name="poll_mailbox", queue="mail", queueing_lock="poll_mailbox")
 def poll_mailbox(timestamp: int) -> int:

@@ -248,7 +248,7 @@ function Chips({ doc, label, pick }: { doc: DocumentSummary; label: LabelFn; pic
 function Thumb({ doc, className }: { doc: DocumentSummary; className: string }) {
   const busy = PROCESSING.has(doc.status)
   return doc.has_thumbnail ? (
-    <img className={className} src={pageUrl(doc.id, 'thumb')} alt="" loading="lazy" />
+    <img className={className} src={pageUrl(doc.id, 'thumb', 0, doc.image_version)} alt="" loading="lazy" />
   ) : (
     <span className={`${className} placeholder${busy ? ' busy' : ''}`} aria-hidden />
   )

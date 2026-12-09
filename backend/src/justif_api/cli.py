@@ -6,6 +6,7 @@ import os
 import sys
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from justif_api.db import get_sessionmaker
 from justif_api.models import Membership, Organization, Role, User
@@ -58,6 +59,28 @@ def clean_images() -> None:
         for doc in docs:
             rebuild_images(db, doc)
         print(f"{len(docs)} document(s) mis à jour.")
+        print(f"{fill_crops(db)} recadrage(s) enregistré(s).")
+
+
+def fill_crops(db: Session) -> int:
+    """Store the automatic crop corners of pages processed before manual cropping."""
+    import numpy as np
+
+    from justif_api import storage
+    from justif_api.models import Document, Page
+    from justif_api.pipeline.clean import crop_quad
+    from justif_api.pipeline.images import open_image
+
+    pages = db.scalars(select(Page).where(Page.crop.is_(None), Page.transform.is_not(None))).all()
+    for page in pages:
+        doc = db.get(Document, page.document_id)
+        if doc is None or doc.original_key is None or doc.content_type == "application/pdf":
+            continue
+        size = open_image(storage.get_object(doc.original_key)).size
+        quad = crop_quad(np.array(page.transform), (page.width, page.height), size)
+        page.crop = [list(p) for p in quad]
+    db.commit()
+    return len(pages)
 
 
 if __name__ == "__main__":

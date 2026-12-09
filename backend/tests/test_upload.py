@@ -234,3 +234,57 @@ def test_multi_page_pdf(logged_in: TestClient) -> None:
     pdf = logged_in.get(f"/api/documents/{doc_id}/file")
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
     assert "facture.pdf" in pdf.headers["content-disposition"]
+
+
+def test_manual_crop_and_rotation(logged_in: TestClient) -> None:
+    pytest.importorskip("rapidocr")
+    from justif_api.processing import process
+    from justif_api.worker import recrop_page
+
+    [result] = upload(logged_in, receipt_jpeg("crop"))
+    doc_id = str(result["id"])
+    with get_sessionmaker()() as db:
+        process(db, uuid.UUID(doc_id))
+    detail = logged_in.get(f"/api/documents/{doc_id}").json()
+    crop = detail["pages"][0]["crop"]
+    assert crop is not None and len(crop) == 4
+
+    def crop_to(quad: list[list[float]] | None) -> dict:  # type: ignore[type-arg]
+        res = logged_in.put(f"/api/documents/{doc_id}/pages/0/crop", json={"quad": quad})
+        assert res.status_code == 202, res.text
+        assert logged_in.get(f"/api/documents/{doc_id}").json()["status"] == "processing"
+        recrop_page(document_id=doc_id, index=0, quad=quad, status="needs_review")
+        out: dict = logged_in.get(f"/api/documents/{doc_id}").json()  # type: ignore[type-arg]
+        assert out["status"] == "needs_review"
+        return out
+
+    whole = crop_to([[0, 0], [1, 0], [1, 1], [0, 1]])
+    page = whole["pages"][0]
+    assert page["clean_method"] == "manual"
+    assert page["version"] == 1
+    with get_sessionmaker()() as db:  # nothing left to backfill
+        from justif_api.cli import fill_crops
+
+        assert fill_crops(db) == 0
+    original = Image.open(io.BytesIO(receipt_jpeg("crop")))
+    assert abs(page["width"] / page["height"] - original.width / original.height) < 0.01
+    x0, y0, x1, y1 = whole["fields"]["total"]["bbox"]
+
+    # A quarter turn clockwise: the bottom-left corner becomes the top-left one.
+    turned = crop_to([[0, 1], [0, 0], [1, 0], [1, 1]])
+    assert turned["pages"][0]["width"] == page["height"]
+    assert turned["pages"][0]["version"] == 2
+    expected = (1 - y1, x0, 1 - y0, x1)
+    assert all(
+        abs(a - b) < 0.01 for a, b in zip(turned["fields"]["total"]["bbox"], expected, strict=True)
+    )
+    assert turned["fields"]["total"]["value"] == "10.30"  # values are kept
+
+    auto = crop_to(None)
+    assert auto["pages"][0]["clean_method"] in ("paper", "text", "none")
+    img = logged_in.get(f"/api/documents/{doc_id}/pages/0/display")
+    assert img.status_code == 200
+
+    tiny = [[0.5, 0.5], [0.51, 0.5], [0.51, 0.51], [0.5, 0.51]]
+    res = logged_in.put(f"/api/documents/{doc_id}/pages/0/crop", json={"quad": tiny})
+    assert res.status_code == 422

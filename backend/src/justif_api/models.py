@@ -159,8 +159,12 @@ class Page(Base):
     ocr: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     original_display_key: Mapped[str | None] = mapped_column(String(300))
     archive_key: Mapped[str | None] = mapped_column(String(300))
-    clean_method: Mapped[str | None] = mapped_column(String(20))  # paper | text | none
+    clean_method: Mapped[str | None] = mapped_column(String(20))  # paper|text|manual|none|pdf
     transform: Mapped[list[list[float]] | None] = mapped_column(JSONB)
+    # Corners of the cleaned image on the original photo (normalized), for manual cropping.
+    crop: Mapped[list[list[float]] | None] = mapped_column(JSONB)
+    # Bumped whenever the images are re-rendered (busts browser caches).
+    image_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class ExtractedField(Base):

@@ -28,7 +28,7 @@ MAX_SIDE = 3500  # archive resolution cap (long side, pixels)
 class Cleaned:
     image: Image.Image
     transform: Matrix  # original pixel coords -> cleaned pixel coords
-    method: str  # "paper" (outline found), "text" (cropped to text), "none"
+    method: str  # "paper" (outline found), "text" (cropped to text), "manual", "none"
     angle: float  # deskew applied, degrees
 
     def map_box(self, box: Box, src_size: tuple[int, int]) -> Box | None:
@@ -278,6 +278,59 @@ def whiten(rgb: NDArray[np.uint8]) -> NDArray[np.uint8]:
 def clean(image: Image.Image, lines: list[OcrLine]) -> Cleaned:
     rgb = np.asarray(image.convert("RGB"))
     m, size, method, angle = plan_transform(rgb, lines)
+    return _render(rgb, m, size, method, angle)
+
+
+Quad = list[tuple[float, float]]  # top-left, top-right, bottom-right, bottom-left
+
+
+def clean_manual(image: Image.Image, quad: Quad) -> Cleaned:
+    """Crop to four corners chosen by hand (normalized), straightening the perspective.
+
+    The corner order sets the orientation: the first one becomes the top-left, so
+    rotating by a quarter turn is the same quad with its corners shifted.
+    """
+    rgb = np.asarray(image.convert("RGB"))
+    h, w = rgb.shape[:2]
+    src = np.array([(x * w, y * h) for x, y in quad], np.float32)
+    tl, tr, br, bl = src
+    qw = max(int(max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl))), 1)
+    qh = max(int(max(np.linalg.norm(bl - tl), np.linalg.norm(br - tr))), 1)
+    dst = np.array([[0, 0], [qw - 1, 0], [qw - 1, qh - 1], [0, qh - 1]], np.float32)
+    m = cv2.getPerspectiveTransform(src, dst).astype(np.float64)
+    return _render(rgb, m, (qw, qh), "manual", 0.0)
+
+
+def crop_quad(transform: Matrix, out_size: tuple[int, int], src_size: tuple[int, int]) -> Quad:
+    """The corners of a cleaned image on the original photo (normalized, clamped)."""
+    w, h = out_size
+    sw, sh = src_size
+    corners = np.array([[[0, 0], [w, 0], [w, h], [0, h]]], np.float64)
+    pts = cv2.perspectiveTransform(corners, np.linalg.inv(transform))[0]
+    return [
+        (round(min(max(x / sw, 0.0), 1.0), 4), round(min(max(y / sh, 0.0), 1.0), 4)) for x, y in pts
+    ]
+
+
+def remap_box(
+    box: Box, old: Matrix, old_size: tuple[int, int], new: Cleaned, src_size: tuple[int, int]
+) -> Box | None:
+    """A normalized box on a previous cleaned image, moved onto a new one."""
+    ow, oh = old_size
+    sw, sh = src_size
+    x0, y0, x1, y1 = box
+    pts = np.array(
+        [[[x0 * ow, y0 * oh], [x1 * ow, y0 * oh], [x1 * ow, y1 * oh], [x0 * ow, y1 * oh]]]
+    )
+    src = cv2.perspectiveTransform(pts.astype(np.float64), np.linalg.inv(old))[0]
+    nx0, ny0 = src[:, 0].min() / sw, src[:, 1].min() / sh
+    nx1, ny1 = src[:, 0].max() / sw, src[:, 1].max() / sh
+    return new.map_box((nx0, ny0, nx1, ny1), src_size)
+
+
+def _render(
+    rgb: NDArray[np.uint8], m: Matrix, size: tuple[int, int], method: str, angle: float
+) -> Cleaned:
     w, h = size
     if max(w, h) > MAX_SIDE:
         s = MAX_SIDE / max(w, h)

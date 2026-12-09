@@ -174,6 +174,41 @@ describe('documents', () => {
     expect(await screen.findByRole('heading', { name: 'Coworkly' })).toBeInTheDocument()
   })
 
+  it('crops by hand: corners, quarter turn, then re-renders', async () => {
+    window.location.hash = '#/doc/d1'
+    const crop = [
+      [0.1, 0.05],
+      [0.9, 0.05],
+      [0.9, 0.95],
+      [0.1, 0.95],
+    ]
+    const doc = { ...DOC, pages: [{ ...DOC.pages[0], crop, version: 2 }] }
+    const fetchMock = vi.fn((url: string, _init?: RequestInit) => {
+      if (url.endsWith('/auth/me')) return json(200, ME)
+      if (url.endsWith('/documents/options')) return json(200, OPTIONS)
+      if (url.endsWith('/crop')) return json(202, null)
+      if (url.endsWith('/documents/d1')) return json(200, doc)
+      return json(404, {})
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderApp()
+    expect(await screen.findByAltText('ticket.jpg')).toHaveAttribute('src', '/api/documents/d1/pages/0/display?v=2')
+    await userEvent.click(screen.getByRole('button', { name: 'Recadrer' }))
+    expect(screen.getByAltText('Photo d’origine à recadrer')).toHaveAttribute('src', '/api/documents/d1/pages/0/original')
+    expect(screen.getAllByRole('button', { name: /^Coin / })).toHaveLength(4)
+    await userEvent.click(screen.getByRole('button', { name: 'Coin haut gauche' }))
+    await userEvent.keyboard('{ArrowRight}{ArrowRight}')
+    await userEvent.click(screen.getByRole('button', { name: '↻ Pivoter' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Appliquer' }))
+
+    const put = fetchMock.mock.calls.find(([, i]) => i?.method === 'PUT')!
+    expect(put[0]).toBe('/api/documents/d1/pages/0/crop')
+    const { quad } = JSON.parse(put[1]!.body as string) as { quad: number[][] }
+    expect(quad[0]).toEqual([0.1, 0.95]) // bottom-left is now the top-left
+    expect(quad[1][0]).toBeCloseTo(0.11)
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'PATCH')).toBe(false) // nothing to save
+  })
+
   it('switches between the cleaned image and the original photo', async () => {
     window.location.hash = '#/doc/d1'
     vi.stubGlobal(

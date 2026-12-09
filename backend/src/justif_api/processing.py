@@ -24,6 +24,7 @@ from justif_api.models import (
 )
 
 if TYPE_CHECKING:
+    from justif_api.pipeline.clean import Cleaned
     from justif_api.pipeline.ocr import OcrLine
 
 log = logging.getLogger("justif.processing")
@@ -130,6 +131,7 @@ def process(db: Session, document_id: uuid.UUID) -> None:
                 if cleaned
                 else ("pdf" if source.kind == "pdf" else "none"),
                 transform=cleaned.transform.tolist() if cleaned else None,
+                crop=_crop_of(cleaned, image.size),
             )
         )
         page_lines.append(lines)
@@ -221,6 +223,8 @@ def rebuild_images(db: Session, doc: Document) -> bool:
     page.width, page.height = cleaned.image.size
     page.clean_method = cleaned.method
     page.transform = cleaned.transform.tolist()
+    page.crop = _crop_of(cleaned, image.size)
+    page.image_version += 1
     if previous is None:  # boxes were relative to the original photo until now
         items: list[ExtractedField | VatLine] = [*doc.fields, *doc.vat_lines]
         for item in items:
@@ -230,3 +234,49 @@ def rebuild_images(db: Session, doc: Document) -> bool:
                 item.bbox = list(mapped) if mapped else None
     db.commit()
     return True
+
+
+def _crop_of(cleaned: "Cleaned | None", src_size: tuple[int, int]) -> list[list[float]] | None:
+    from justif_api.pipeline.clean import crop_quad
+
+    if cleaned is None:
+        return None
+    return [list(p) for p in crop_quad(cleaned.transform, cleaned.image.size, src_size)]
+
+
+def recrop(db: Session, doc: Document, index: int, quad: list[list[float]] | None) -> None:
+    """Re-render a photo page from the original: corners chosen by hand, or automatic
+    when `quad` is None. Values are kept; the boxes on the image follow the new crop."""
+    import numpy as np
+
+    from justif_api.pipeline.clean import clean, clean_manual, remap_box
+    from justif_api.pipeline.images import jpeg, open_image
+    from justif_api.pipeline.ocr import OcrLine
+
+    page = next((p for p in doc.pages if p.index == index), None)
+    if page is None or doc.original_key is None:
+        raise ValueError("page not found")
+    image = open_image(storage.get_object(doc.original_key))
+    if quad is None:
+        cleaned = clean(image, [OcrLine.from_json(d) for d in page.ocr])
+    else:
+        cleaned = clean_manual(image, [(float(x), float(y)) for x, y in quad])
+    old = np.array(page.transform, np.float64) if page.transform else np.eye(3)
+    old_size = (page.width, page.height)
+
+    keys = page_keys(doc, index)
+    storage.put_object(keys["archive"], jpeg(cleaned.image, 3500, quality=88), "image/jpeg")
+    storage.put_object(keys["display"], jpeg(cleaned.image, 1600), "image/jpeg")
+    storage.put_object(keys["thumb"], jpeg(cleaned.image, 400), "image/jpeg")
+    items: list[ExtractedField | VatLine] = [*doc.fields, *doc.vat_lines]
+    for item in items:
+        if item.bbox and (item.page_index or 0) == index:
+            x0, y0, x1, y1 = item.bbox
+            mapped = remap_box((x0, y0, x1, y1), old, old_size, cleaned, image.size)
+            item.bbox = list(mapped) if mapped else None
+    page.width, page.height = cleaned.image.size
+    page.clean_method = cleaned.method
+    page.transform = cleaned.transform.tolist()
+    page.crop = _crop_of(cleaned, image.size)
+    page.image_version += 1
+    db.commit()

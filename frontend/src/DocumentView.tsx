@@ -6,6 +6,7 @@ import {
   type DocumentSummary,
   type ExtractedField,
   type Option,
+  type Point,
   type Options,
   type VatLine,
   api,
@@ -13,6 +14,7 @@ import {
   pdfUrl,
 } from './api.ts'
 import ConfidencePill from './Confidence.tsx'
+import CropEditor from './CropEditor.tsx'
 import { confidenceLevel } from './confidenceLevel.ts'
 import { matches } from './filters.ts'
 import { PROCESSING, STATUS_LABELS, formatAmount, formatDate, goInbox, inboxFilters, openDocument } from './route.ts'
@@ -108,8 +110,14 @@ export default function DocumentView({ id }: { id: string }) {
       {doc.error && <p className="error">{doc.error.message}</p>}
       {doc.data && PROCESSING.has(doc.data.status) && (
         <div className="card empty">
-          <p>Lecture du justificatif en cours…</p>
-          <p className="muted">Quelques secondes : les champs se rempliront automatiquement.</p>
+          {doc.data.pages.length > 0 ? (
+            <p>Recadrage en cours…</p>
+          ) : (
+            <>
+              <p>Lecture du justificatif en cours…</p>
+              <p className="muted">Quelques secondes : les champs se rempliront automatiquement.</p>
+            </>
+          )}
         </div>
       )}
       {doc.data && !PROCESSING.has(doc.data.status) && (
@@ -160,6 +168,8 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
   const [saved, setSaved] = useState(false)
   const [showOriginal, setShowOriginal] = useState(false)
   const isPdf = doc.content_type === 'application/pdf'
+  const [cropping, setCropping] = useState(false)
+  const current = doc.pages.find((p) => p.index === page)
 
   const fieldInfo = (name: FieldName): FieldInfo =>
     values[name] === initial[name] ? doc.fields[name] : edited(values[name])
@@ -242,6 +252,20 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
       }
     },
   })
+  // The new crop is rendered by the worker: the document shows as processing meanwhile.
+  // Unsaved edits are saved first, so they survive the reload.
+  const crop = useMutation({
+    mutationFn: async (quad: Point[] | null) => {
+      if (dirty)
+        await api.update(doc.id, {
+          fields: changedFields,
+          ...(vatChanged ? { vat_lines: vatLines.map(stripLine) } : {}),
+          validate: false,
+        })
+      await api.crop(doc.id, page, quad)
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['document', doc.id] }),
+  })
   const reprocess = useMutation({
     mutationFn: () => api.reprocess(doc.id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['document', doc.id] }),
@@ -303,7 +327,15 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
       }}
     >
       <section className="viewer card" aria-label="Image du justificatif">
-        {doc.pages.length > 0 ? (
+        {cropping && current ? (
+          <CropEditor
+            src={pageUrl(doc.id, 'original', page)}
+            initial={current.crop}
+            busy={crop.isPending}
+            onApply={(quad) => crop.mutate(quad)}
+            onCancel={() => setCropping(false)}
+          />
+        ) : doc.pages.length > 0 ? (
           <>
             <div className="viewer-bar">
               {isPdf ? (
@@ -336,6 +368,16 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
                 </div>
               )}
               <span className="spacer" />
+              {!isPdf && (
+                <button
+                  type="button"
+                  className="icon-btn text"
+                  title="Recadrer, redresser ou pivoter la photo"
+                  onClick={() => setCropping(true)}
+                >
+                  Recadrer
+                </button>
+              )}
               <button
                 type="button"
                 className="icon-btn text"
@@ -366,7 +408,7 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
               </button>
               <a
                 className="icon-btn"
-                href={isPdf ? pdfUrl(doc.id) : pageUrl(doc.id, 'archive', page)}
+                href={isPdf ? pdfUrl(doc.id) : pageUrl(doc.id, 'archive', page, current?.version)}
                 download
                 aria-label={isPdf ? 'Télécharger le PDF' : 'Télécharger'}
                 title={isPdf ? 'Télécharger le PDF' : 'Télécharger l’image nettoyée'}
@@ -377,7 +419,11 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
             <div className="page-scroll">
               <div className="page" style={{ width: `${ZOOMS[zoom] * 100}%` }}>
                 <img
-                  src={pageUrl(doc.id, showOriginal && !isPdf ? 'original' : 'display', page)}
+                  src={
+                    showOriginal && !isPdf
+                      ? pageUrl(doc.id, 'original', page)
+                      : pageUrl(doc.id, 'display', page, current?.version)
+                  }
                   alt={doc.original_filename ?? 'Justificatif'}
                 />
                 {(isPdf || !showOriginal) &&
@@ -453,6 +499,11 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
           {detailsOpen && <div className="field-grid">{FIELDS.filter((f) => !f.main).map(fieldInput)}</div>}
         </section>
 
+        {crop.error && (
+          <p className="error" role="alert">
+            {crop.error.message}
+          </p>
+        )}
         {save.error && (
           <p className="error" role="alert">
             {save.error.message}
