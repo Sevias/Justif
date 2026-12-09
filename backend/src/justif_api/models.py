@@ -1,10 +1,11 @@
 import enum
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    Date,
     DateTime,
     Enum,
     Float,
@@ -126,6 +127,8 @@ class Document(Base):
     # {"mode": "lines"|"manual", "lines": [{"page", "row", "rate"}], "total": "12.30",
     #  "vat": [{"rate", "base", "vat"}]}; amounts are recomputed by the API on save.
     pro_split: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Bank movements paired with this document (payment, or reimbursement to the person).
+    bank_links: Mapped[list["TransactionLink"]] = relationship(viewonly=True)
     original_key: Mapped[str | None] = mapped_column(String(300))
     content_type: Mapped[str | None] = mapped_column(String(100))
     size_bytes: Mapped[int | None] = mapped_column(Integer)
@@ -280,3 +283,117 @@ class MailMessage(Base):
     detail: Mapped[str | None] = mapped_column(Text)
     document_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# --------------------------------------------------------------------- banking
+
+
+class Account(Base):
+    """A company bank account or credit card whose statements are imported.
+
+    Card numbers are never stored, only their last four digits.
+    """
+
+    __tablename__ = "account"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organization.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(100))
+    kind: Mapped[str] = mapped_column(String(20))  # bank | credit_card
+    iban: Mapped[str | None] = mapped_column(String(34))
+    last4: Mapped[str | None] = mapped_column(String(4))
+    # Credit card: the bank account its monthly total is debited from.
+    settles_to: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("account.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Statement(Base):
+    """One imported statement file (CAMT.053, CSV or card statement PDF)."""
+
+    __tablename__ = "statement"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "sha256", name="uq_statement_org_sha256"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organization.id", ondelete="CASCADE"), index=True
+    )
+    account_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("account.id", ondelete="CASCADE"), index=True
+    )
+    filename: Mapped[str | None] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    file_key: Mapped[str] = mapped_column(String(300))
+    format: Mapped[str] = mapped_column(String(20))  # camt053 | csv | card_pdf
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|done|failed
+    error: Mapped[str | None] = mapped_column(Text)
+    period_start: Mapped[date | None] = mapped_column(Date)
+    period_end: Mapped[date | None] = mapped_column(Date)
+    # Card statement: the amount debited from the bank account for this period.
+    total: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    transaction_count: Mapped[int] = mapped_column(Integer, default=0)
+    imported_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class BankTransaction(Base):
+    """A movement on an account. Negative amount = money out."""
+
+    __tablename__ = "bank_transaction"
+    __table_args__ = (
+        # Overlapping statements import the same movement once.
+        UniqueConstraint("account_id", "fingerprint", name="uq_transaction_fingerprint"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organization.id", ondelete="CASCADE"), index=True
+    )
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("account.id", ondelete="CASCADE"), index=True
+    )
+    statement_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("statement.id", ondelete="SET NULL")
+    )
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    booking_date: Mapped[date] = mapped_column(Date, index=True)
+    value_date: Mapped[date | None] = mapped_column(Date)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    currency: Mapped[str] = mapped_column(String(3), default="EUR")
+    description: Mapped[str] = mapped_column(Text, default="")
+    counterparty: Mapped[str | None] = mapped_column(String(200))
+    card_last4: Mapped[str | None] = mapped_column(String(4))
+    # payment (to a supplier) | card_settlement (monthly card debit) | reimbursement
+    # (expense reports paid back to the person) | income | other
+    kind: Mapped[str] = mapped_column(String(20), default="payment")
+    # Matched, nothing to match (bank fees...), or still open.
+    status: Mapped[str] = mapped_column(String(20), default="open")  # open|matched|ignored
+    settles_statement_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("statement.id", ondelete="SET NULL")
+    )
+    links: Mapped[list["TransactionLink"]] = relationship(
+        cascade="all, delete-orphan", back_populates="transaction"
+    )
+
+
+class TransactionLink(Base):
+    """A movement paired with a document: suggested by the matcher or confirmed."""
+
+    __tablename__ = "transaction_link"
+
+    transaction_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("bank_transaction.id", ondelete="CASCADE"), primary_key=True
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("document.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(20))  # suggested | confirmed
+    score: Mapped[float] = mapped_column(Float)
+    method: Mapped[str] = mapped_column(String(20))  # auto | user
+    transaction: Mapped[BankTransaction] = relationship(back_populates="links")

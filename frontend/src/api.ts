@@ -18,6 +18,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     try {
       const body = (await res.json()) as { detail?: unknown }
       if (typeof body.detail === 'string') message = body.detail
+      // Validation errors: a list; show the first message ("Value error, IBAN invalide").
+      else if (Array.isArray(body.detail) && typeof body.detail[0]?.msg === 'string')
+        message = String(body.detail[0].msg).replace(/^Value error, /, '')
     } catch {
       // body was not JSON; keep the generic message
     }
@@ -51,6 +54,8 @@ export interface DocumentSummary {
   pro_total?: string | null
   owed_to_me?: string | null // paid personally: the company owes this back
   owed_by_me?: string | null // personal part paid by the company
+  paid_on?: string | null // booking date of the matched bank or card movement
+  reimbursed?: boolean
   source?: string
   source_detail?: string | null
 }
@@ -135,6 +140,7 @@ export interface UploadResult {
   id: string
   original_filename: string | null
   duplicate: boolean
+  kind?: 'document' | 'statement'
 }
 
 export interface Option {
@@ -155,6 +161,85 @@ export interface DocumentPatch {
   vat_lines?: VatLine[]
   split?: SplitIn | null
   validate?: boolean
+}
+
+// ------------------------------------------------------------------ banking
+
+export interface Account {
+  id: string
+  name: string
+  kind: 'bank' | 'credit_card'
+  iban: string | null
+  last4: string | null
+  settles_to: string | null
+  transaction_count: number
+  last_movement: string | null
+}
+
+export type AccountIn = Pick<Account, 'name' | 'kind' | 'iban' | 'last4' | 'settles_to'>
+
+export interface Statement {
+  id: string
+  account_id: string | null
+  filename: string | null
+  format: 'camt053' | 'csv' | 'card_pdf'
+  status: 'pending' | 'done' | 'failed'
+  error: string | null
+  period_start: string | null
+  period_end: string | null
+  total: string | null
+  transaction_count: number
+}
+
+export interface LinkedDoc {
+  id: string
+  status: 'suggested' | 'confirmed'
+  score: number
+  supplier_name: string | null
+  date: string | null
+  total: string | null
+  owed_to_me: string | null
+}
+
+export interface Transaction {
+  id: string
+  account_id: string
+  booking_date: string
+  amount: string
+  currency: string
+  description: string
+  counterparty: string | null
+  card_last4: string | null
+  kind: 'payment' | 'card_settlement' | 'reimbursement' | 'income' | 'other'
+  status: 'open' | 'matched' | 'ignored'
+  settles_statement_id: string | null
+  links: LinkedDoc[]
+}
+
+export const bank = {
+  accounts: () => request<Account[]>('/bank/accounts'),
+  createAccount: (a: AccountIn) => request<Account>('/bank/accounts', { method: 'POST', body: JSON.stringify(a) }),
+  updateAccount: (id: string, a: AccountIn) =>
+    request<Account>(`/bank/accounts/${id}`, { method: 'PUT', body: JSON.stringify(a) }),
+  deleteAccount: (id: string) => request<void>(`/bank/accounts/${id}`, { method: 'DELETE' }),
+  statements: () => request<Statement[]>('/bank/statements'),
+  importFiles: (files: File[], accountId?: string) => {
+    const form = new FormData()
+    for (const f of files) form.append('files', f)
+    if (accountId) form.append('account_id', accountId)
+    return request<UploadResult[]>('/bank/statements', { method: 'POST', body: form })
+  },
+  transactions: () => request<Transaction[]>('/bank/transactions'),
+  link: (id: string, documentIds: string[], kind?: 'payment' | 'reimbursement') =>
+    request<Transaction>(`/bank/transactions/${id}/link`, {
+      method: 'POST',
+      body: JSON.stringify({ document_ids: documentIds, ...(kind ? { kind } : {}) }),
+    }),
+  unlink: (id: string, documentId: string) =>
+    request<Transaction>(`/bank/transactions/${id}/links/${documentId}`, { method: 'DELETE' }),
+  ignore: (id: string, ignored: boolean) =>
+    request<Transaction>(`/bank/transactions/${id}/ignore`, { method: 'POST', body: JSON.stringify({ ignored }) }),
+  rematch: () => request<Record<string, number>>('/bank/match', { method: 'POST' }),
 }
 
 export const pdfUrl = (id: string) => `/api/documents/${id}/file`

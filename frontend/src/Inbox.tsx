@@ -43,7 +43,15 @@ export default function Inbox({ filters }: { filters: Filters }) {
     mutationFn: api.upload,
     onSuccess: (results) => {
       const dup = results.filter((r) => r.duplicate).length
-      setNotice(dup ? `${dup} fichier(s) déjà présent(s), ignoré(s).` : null)
+      const statements = results.filter((r) => r.kind === 'statement' && !r.duplicate).length
+      setNotice(
+        [
+          dup && `${dup} fichier(s) déjà présent(s), ignoré(s).`,
+          statements && `${statements} relevé(s) bancaire(s) importé(s) : voir l’onglet Banque.`,
+        ]
+          .filter(Boolean)
+          .join(' ') || null,
+      )
       void queryClient.invalidateQueries({ queryKey: ['documents'] })
     },
   })
@@ -166,7 +174,7 @@ function UploadBar({ onFiles, busy }: { onFiles: (files: File[]) => void; busy: 
       <button type="button" className="secondary" disabled={busy} onClick={() => picker.current?.click()}>
         Ajouter des fichiers
       </button>
-      <span className="muted hint">ou glisse tes photos et PDF ici</span>
+      <span className="muted hint">ou glisse tes photos, PDF et relevés ici</span>
       <input
         ref={camera}
         type="file"
@@ -182,7 +190,7 @@ function UploadBar({ onFiles, busy }: { onFiles: (files: File[]) => void; busy: 
       <input
         ref={picker}
         type="file"
-        accept="image/*,.heic,.heif,application/pdf,.pdf"
+        accept="image/*,.heic,.heif,application/pdf,.pdf,.xml,.csv"
         multiple
         hidden
         data-testid="file-input"

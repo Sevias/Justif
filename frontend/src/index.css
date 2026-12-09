@@ -1345,3 +1345,193 @@ select:focus-visible {
   background: #f0f6ff;
   color: var(--accent);
 }
+
+/* Navigation */
+.nav {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.nav a {
+  padding: 0.4rem 0.75rem;
+  border-radius: 8px;
+  color: var(--muted);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.nav a[aria-current='page'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Bank */
+.tabs {
+  margin: 0.75rem 0;
+}
+
+.tx-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.tx {
+  padding: 0.75rem 1rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.tx.matched {
+  border-left: 4px solid #12b76a;
+}
+
+.tx.open {
+  border-left: 4px solid #f79009;
+}
+
+.tx.ignored {
+  border-left: 4px solid #d0d5dd;
+}
+
+.tx-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.tx-date {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tx-desc {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+
+.tx-desc .small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.amount.out {
+  color: var(--text);
+}
+
+.amount.in {
+  color: #067647;
+}
+
+.tx .amount {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tx-links,
+.tx-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.9rem;
+}
+
+.tx-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.tx-note {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.ok {
+  color: #067647;
+}
+
+.doc-picker {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  background: var(--bg);
+  border-radius: 8px;
+}
+
+.doc-picker ul,
+.unpaid ul,
+.statements ul,
+.account-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.unpaid,
+.accounts,
+.statements {
+  margin-top: 1rem;
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.account > span {
+  display: grid;
+}
+
+.account-form {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  background: var(--bg);
+  border-radius: 8px;
+}
+
+.statements summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.statements summary h3 {
+  display: inline;
+}
+
+.error-box {
+  color: var(--danger);
+  background: #fde8e7;
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.error-box p {
+  margin: 0;
+}
+
+.paid-note {
+  color: #067647;
+}
+
+@media (max-width: 600px) {
+  .nav a {
+    padding: 0.4rem 0.5rem;
+  }
+
+  .topbar .org {
+    display: none;
+  }
+}

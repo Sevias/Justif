@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from justif_api.auth import Authenticated, DbSession
 from justif_api.config import Settings, get_settings
-from justif_api.ingest import RejectedFile, ingest_file, sniff_content_type
+from justif_api.ingest import IngestedStatement, RejectedFile, ingest_any, sniff_content_type
 from justif_api.models import MailMessage, Membership, User
 
 log = logging.getLogger("justif.mail")
@@ -86,16 +86,23 @@ def is_authenticated(msg: EmailMessage, sender: str) -> bool:
 
 
 def attachments(msg: EmailMessage) -> list[Attachment]:
-    """PDFs and photos attached to the message, forwarded messages included."""
+    """PDFs, photos and bank statements attached to the message, forwarded ones included."""
+    from justif_api.bank.parsers import detect_format
+
     out = []
     for part in msg.walk():
-        if part.is_multipart() or part.get_content_maintype() in ("text", "multipart"):
+        if part.is_multipart():
+            continue
+        # The body itself is not a document; CSV/XML statements come as attachments.
+        if part.get_content_maintype() == "text" and part.get_filename() is None:
             continue
         payload = part.get_payload(decode=True)
         if not isinstance(payload, bytes) or not payload:
             continue
         kind = sniff_content_type(payload[:16])
         if kind is None:
+            if detect_format(payload):
+                out.append(Attachment(part.get_filename(), payload))
             continue
         if kind.startswith("image/") and len(payload) < MIN_IMAGE_BYTES:
             continue
@@ -147,7 +154,7 @@ def handle_message(db: Session, raw: bytes, settings: Settings) -> MailMessage:
     created, notes = 0, []
     for att in files:
         try:
-            got = ingest_file(
+            got = ingest_any(
                 db,
                 organization_id=membership.organization_id,
                 user_id=user.id,
@@ -158,6 +165,13 @@ def handle_message(db: Session, raw: bytes, settings: Settings) -> MailMessage:
             )
         except RejectedFile as exc:
             notes.append(str(exc))
+            continue
+        if isinstance(got, IngestedStatement):
+            if got.duplicate:
+                notes.append(f"{att.filename or 'relevé'} : déjà importé")
+            else:
+                notes.append(f"{att.filename or 'relevé'} : relevé bancaire importé")
+                created += 1
             continue
         if got.duplicate:
             notes.append(f"{att.filename or 'pièce jointe'} : déjà reçu")

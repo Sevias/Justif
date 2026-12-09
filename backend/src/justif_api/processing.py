@@ -91,8 +91,11 @@ def process(db: Session, document_id: uuid.UUID) -> None:
     doc.error = None
     db.commit()
 
+    data = storage.get_object(doc.original_key)
+    if doc.content_type == "application/pdf" and _became_statement(db, doc, data):
+        return
     try:
-        source = load_pages(storage.get_object(doc.original_key))
+        source = load_pages(data)
     except UnsupportedFile as exc:
         doc.status = DocumentStatus.FAILED
         doc.error = str(exc)
@@ -260,6 +263,31 @@ def _mapper(
     cleaned: "Cleaned | None", src_size: tuple[int, int]
 ) -> Callable[[Box], Box | None] | None:
     return (lambda b: cleaned.map_box(b, src_size)) if cleaned else None
+
+
+def _became_statement(db: Session, doc: Document, data: bytes) -> bool:
+    """A card statement PDF dropped with the receipts: import it as a statement and
+    remove the document."""
+    from justif_api.bank.importer import import_statement, pdf_text
+    from justif_api.bank.parsers import looks_like_card_statement
+    from justif_api.ingest import ingest_statement
+
+    try:
+        text = pdf_text(data)
+    except Exception:
+        return False
+    if not looks_like_card_statement(text):
+        return False
+    got = ingest_statement(
+        db, doc.organization_id, doc.original_filename, data, "card_pdf", defer=False
+    )
+    storage.delete_prefix(f"org/{doc.organization_id}/{doc.id}/")
+    db.delete(doc)
+    db.commit()
+    log.info("document %s was a card statement: imported as %s", doc.id, got.statement.id)
+    if not got.duplicate:
+        import_statement(db, got.statement.id)
+    return True
 
 
 def _crop_of(cleaned: "Cleaned | None", src_size: tuple[int, int]) -> list[list[float]] | None:

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from justif_api import storage
-from justif_api.models import Document
+from justif_api.models import Document, Statement
 
 MAX_BYTES = 25 * 1024 * 1024
 FORMATS_HINT = "JPEG, PNG, WebP, HEIC ou PDF"
@@ -84,6 +84,78 @@ def ingest_file(
     db.commit()
     defer_processing(doc.id)
     return Ingested(doc, duplicate=False)
+
+
+@dataclass
+class IngestedStatement:
+    statement: Statement
+    duplicate: bool
+
+
+def ingest_any(
+    db: Session,
+    *,
+    organization_id: uuid.UUID,
+    user_id: uuid.UUID | None,
+    filename: str | None,
+    data: bytes,
+    source: str = "upload",
+    source_detail: str | None = None,
+    account_id: uuid.UUID | None = None,
+) -> "Ingested | IngestedStatement":
+    """A document, or a bank statement (CAMT.053 XML, CSV). Card statement PDFs are
+    told apart by the worker, which reads their text."""
+    from justif_api.bank.parsers import detect_format
+
+    is_media = sniff_content_type(data[:16]) is not None
+    if not is_media and len(data) <= MAX_BYTES and (fmt := detect_format(data)):
+        return ingest_statement(db, organization_id, filename, data, fmt, account_id)
+    return ingest_file(
+        db,
+        organization_id=organization_id,
+        user_id=user_id,
+        filename=filename,
+        data=data,
+        source=source,
+        source_detail=source_detail,
+    )
+
+
+def ingest_statement(
+    db: Session,
+    organization_id: uuid.UUID,
+    filename: str | None,
+    data: bytes,
+    fmt: str,
+    account_id: uuid.UUID | None = None,
+    defer: bool = True,
+) -> IngestedStatement:
+    sha = hashlib.sha256(data).hexdigest()
+    existing = db.scalars(
+        select(Statement).where(
+            Statement.organization_id == organization_id, Statement.sha256 == sha
+        )
+    ).first()
+    if existing is not None:
+        return IngestedStatement(existing, duplicate=True)
+    st = Statement(
+        id=uuid.uuid4(),
+        organization_id=organization_id,
+        account_id=account_id,
+        filename=(filename or "")[:300] or None,
+        sha256=sha,
+        format=fmt,
+        status="pending",
+    )
+    st.file_key = f"org/{organization_id}/statements/{st.id}"
+    storage.put_object(st.file_key, data, "application/octet-stream")
+    db.add(st)
+    db.commit()
+    if defer:
+        from justif_api.worker import import_statement
+
+        import_statement.defer(statement_id=str(st.id))
+    return IngestedStatement(st, duplicate=False)
 
 
 def defer_processing(document_id: uuid.UUID) -> None:

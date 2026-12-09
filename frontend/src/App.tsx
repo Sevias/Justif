@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, type Me, api } from './api.ts'
+import Bank from './Bank.tsx'
 import DocumentView from './DocumentView.tsx'
 import Inbox from './Inbox.tsx'
 import Login from './Login.tsx'
@@ -35,13 +36,27 @@ function Shell({ me }: { me: Me }) {
         >
           Justif
         </a>
+        <nav className="nav" aria-label="Sections">
+          <a href="#/" aria-current={route.name !== 'bank' ? 'page' : undefined}>
+            Justificatifs
+          </a>
+          <a href="#/banque" aria-current={route.name === 'bank' ? 'page' : undefined}>
+            Banque
+          </a>
+        </nav>
         <span className="muted org">{me.organization.name}</span>
         <button className="link" onClick={() => logout.mutate()}>
           Se déconnecter
         </button>
       </header>
       <main className={route.name === 'document' ? 'content wide' : 'content'}>
-        {route.name === 'document' ? <DocumentView id={route.id} /> : <Inbox filters={route.filters} />}
+        {route.name === 'document' ? (
+          <DocumentView id={route.id} />
+        ) : route.name === 'bank' ? (
+          <Bank />
+        ) : (
+          <Inbox filters={route.filters} />
+        )}
       </main>
     </div>
   )

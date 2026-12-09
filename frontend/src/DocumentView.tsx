@@ -487,6 +487,12 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
             · {received}
           </p>
           {doc.source === 'email' && doc.source_detail && <p className="muted small">{doc.source_detail}</p>}
+          {doc.paid_on && (
+            <p className="paid-note">
+              <a href="#/banque">Payé le {formatDate(doc.paid_on)}</a> : mouvement bancaire rapproché.
+            </p>
+          )}
+          {doc.reimbursed && <p className="paid-note">Note de frais remboursée par la société.</p>}
           {doc.status === 'failed' && (
             <p className="error" role="alert">
               {doc.error ?? 'La lecture a échoué.'}

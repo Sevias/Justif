@@ -11,7 +11,13 @@ from sqlalchemy.orm import Session, selectinload
 
 from justif_api import storage
 from justif_api.auth import Authenticated, DbSession
-from justif_api.ingest import MAX_BYTES, RejectedFile, defer_processing, ingest_file
+from justif_api.ingest import (
+    MAX_BYTES,
+    IngestedStatement,
+    RejectedFile,
+    defer_processing,
+    ingest_any,
+)
 from justif_api.models import (
     Correction,
     Document,
@@ -19,6 +25,7 @@ from justif_api.models import (
     ExtractedField,
     PaymentCard,
     Supplier,
+    TransactionLink,
     VatLine,
 )
 from justif_api.pipeline.rules import (
@@ -96,6 +103,8 @@ class DocumentOut(BaseModel):
     pro_total: Decimal | None = None
     owed_to_me: Decimal | None = None  # paid personally: the company owes this back
     owed_by_me: Decimal | None = None  # personal part paid by the company
+    paid_on: str | None = None  # booking date of the matched bank or card movement
+    reimbursed: bool = False  # expense report paid back by the company
     has_thumbnail: bool = False
     image_version: int = 0
 
@@ -113,6 +122,7 @@ class UploadResult(BaseModel):
     id: str
     original_filename: str | None
     duplicate: bool
+    kind: Literal["document", "statement"] = "document"
 
 
 class DocumentPatch(BaseModel):
@@ -142,6 +152,11 @@ SAFE = 0.85
 def _summary(doc: Document) -> DocumentOut:
     f = {x.name: x for x in doc.fields}
     split = amounts(doc)
+    confirmed = [ln.transaction for ln in doc.bank_links if ln.status == "confirmed"]
+    reimbursed = any(t.kind == "reimbursement" for t in confirmed)
+    paid_on = next(
+        (t.booking_date.isoformat() for t in confirmed if t.kind != "reimbursement"), None
+    )
     return DocumentOut(
         id=str(doc.id),
         status=doc.status.value,
@@ -164,7 +179,9 @@ def _summary(doc: Document) -> DocumentOut:
         paid_by=f["paid_by"].value if "paid_by" in f else None,
         mixed=doc.pro_split is not None,
         pro_total=split["pro"],
-        owed_to_me=split["owed_to_me"],
+        owed_to_me=None if reimbursed else split["owed_to_me"],
+        paid_on=paid_on,
+        reimbursed=reimbursed,
         owed_by_me=split["owed_by_me"],
     )
 
@@ -242,7 +259,11 @@ def list_documents(current: Authenticated, db: DbSession) -> list[DocumentOut]:
     rows = db.scalars(
         select(Document)
         .where(Document.organization_id == current.organization.id)
-        .options(selectinload(Document.fields), selectinload(Document.pages))
+        .options(
+            selectinload(Document.fields),
+            selectinload(Document.pages),
+            selectinload(Document.bank_links).selectinload(TransactionLink.transaction),
+        )
         .order_by(Document.created_at.desc())
         .limit(2000)  # filtered in the browser; paginate when an organization outgrows this
     )
@@ -253,12 +274,12 @@ def list_documents(current: Authenticated, db: DbSession) -> list[DocumentOut]:
 def upload_documents(
     current: Authenticated,
     db: DbSession,
-    files: Annotated[list[UploadFile], File(description="Photos, scans ou PDF")],
+    files: Annotated[list[UploadFile], File(description="Photos, scans, PDF ou relevés")],
 ) -> list[UploadResult]:
     results = []
     for upload in files:
         try:
-            got = ingest_file(
+            got = ingest_any(
                 db,
                 organization_id=current.organization.id,
                 user_id=current.user.id,
@@ -267,7 +288,17 @@ def upload_documents(
             )
         except RejectedFile as exc:
             raise HTTPException(exc.status, str(exc)) from None
-        results.append(_upload_result(got.document, duplicate=got.duplicate))
+        if isinstance(got, IngestedStatement):
+            results.append(
+                UploadResult(
+                    id=str(got.statement.id),
+                    original_filename=got.statement.filename,
+                    duplicate=got.duplicate,
+                    kind="statement",
+                )
+            )
+        else:
+            results.append(_upload_result(got.document, duplicate=got.duplicate))
     return results
 
 
@@ -467,6 +498,10 @@ def update_document(
         doc.validated_at = datetime.now(UTC)
         _remember_supplier(db, doc)
         _remember_card(db, doc)
+        db.flush()
+        from justif_api.bank.matching import match_organization
+
+        match_organization(db, doc.organization_id)  # it may pair with a movement now
     db.commit()
     db.refresh(doc)
     return _detail(doc)

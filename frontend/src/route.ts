@@ -6,11 +6,12 @@ import { type Filters, filtersToQuery, parseFilters } from './filters.ts'
  * whose filters live in the query part ("#/?type=receipt&month=2026-11&view=cards")
  * so a view can be bookmarked, reloaded, and found again after opening a document.
  */
-export type Route = { name: 'inbox'; filters: Filters } | { name: 'document'; id: string }
+export type Route = { name: 'inbox'; filters: Filters } | { name: 'document'; id: string } | { name: 'bank' }
 
 function parse(hash: string): Route {
   const m = /^#\/doc\/([\w-]+)$/.exec(hash)
   if (m) return { name: 'document', id: m[1] }
+  if (hash.startsWith('#/banque')) return { name: 'bank' }
   const q = hash.indexOf('?')
   return { name: 'inbox', filters: parseFilters(q >= 0 ? hash.slice(q + 1) : '') }
 }
@@ -34,7 +35,8 @@ export function useRoute(): Route {
 }
 
 export function openDocument(id: string) {
-  if (!window.location.hash.startsWith('#/doc/')) lastInboxHash = window.location.hash
+  const h = window.location.hash
+  if (!h.startsWith('#/doc/') && !h.startsWith('#/banque')) lastInboxHash = h
   window.location.hash = `#/doc/${id}`
 }
 

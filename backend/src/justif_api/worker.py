@@ -68,6 +68,24 @@ def recrop_page(document_id: str, index: int, quad: list[list[float]] | None, st
         db.commit()
 
 
+@app.task(name="import_statement", queue="documents", retry=0)
+def import_statement(statement_id: str) -> None:
+    from justif_api.bank.importer import import_statement as run
+    from justif_api.db import get_sessionmaker
+    from justif_api.models import Statement
+
+    with get_sessionmaker()() as db:
+        try:
+            run(db, uuid.UUID(statement_id))
+        except Exception:
+            db.rollback()
+            log.exception("statement import failed for %s", statement_id)
+            st = db.get(Statement, uuid.UUID(statement_id))
+            if st is not None:
+                st.status, st.error = "failed", "Erreur pendant l’import du relevé."
+                db.commit()
+
+
 @app.periodic(cron="* * * * *")
 @app.task(name="poll_mailbox", queue="mail", queueing_lock="poll_mailbox")
 def poll_mailbox(timestamp: int) -> int:
