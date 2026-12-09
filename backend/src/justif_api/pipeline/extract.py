@@ -167,8 +167,9 @@ _PAYMENT_ROW = re.compile(
 )
 
 
-# A highlighter stroke often adds a digit: "€ 92.115" for 92.11.
-_AMOUNT_LENIENT = re.compile(r"(?<![\d.,])(\d{1,5})[.,](\d{2})\d(?![\d.,])")
+# A highlighter stroke often adds a digit: "€ 92.115" for 92.11. Not a unit price
+# with three decimals ("€ 1.782/l", the "l" often read as "8" or "1").
+_AMOUNT_LENIENT = re.compile(r"(?<![\d.,])(\d{1,5})[.,](\d{2})\d(?![\d.,]|\s*/)")
 
 
 def extract_total(rows: list[Row]) -> tuple[Field, list[Decimal]]:
@@ -316,7 +317,8 @@ def reconcile(total: Field, total_candidates: list[Decimal], lines: list[VatLine
         total.value, total.confidence, total.method = str(s), 0.7, "computed"
         return
     if total.value is not None and abs(s - Decimal(total.value)) <= Decimal("0.02"):
-        total.confidence = min(total.confidence + 0.25, 0.97)
+        # Base x rate = VAT and base + VAT = total: three amounts that agree.
+        total.confidence = min(max(total.confidence + 0.25, 0.8), 0.97)
         for ln in lines:
             ln.confidence = min(ln.confidence + 0.2, 0.95)
     elif s in total_candidates or total.value is None or total.confidence < 0.5:

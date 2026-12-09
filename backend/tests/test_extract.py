@@ -1,0 +1,35 @@
+from justif_api.pipeline.extract import extract
+from justif_api.pipeline.ocr import OcrLine
+
+
+def line(text: str, x0: float, y0: float, x1: float, h: float = 0.035) -> OcrLine:
+    return OcrLine(text, 0.97, (x0, y0, x1, y0 + h))
+
+
+def test_fuel_receipt_values_printed_below_their_labels() -> None:
+    """Esso layout: each value sits half a line below its label, so "TOTAL" lands on
+    the row of the unit price "€ 1.782/l" (read "/8"). The total is the amount below,
+    which base + VAT confirm."""
+    lines = [
+        line("ESSO Gaichel", 0.31, 0.015, 0.59),
+        line("Date", 0.28, 0.412, 0.41),
+        line("05-06-2026", 0.39, 0.418, 0.63),
+        line("Volume", 0.28, 0.522, 0.42),
+        line("26.59 8", 0.66, 0.535, 0.83),
+        line("Prix", 0.28, 0.545, 0.38),
+        line("€ 1.782/8", 0.61, 0.561, 0.83),
+        line("TOTAL", 0.28, 0.573, 0.40),
+        line("€ 47.38", 0.65, 0.590, 0.82),
+        line("TVA", 0.27, 0.650, 0.35),
+        line("17.00%", 0.43, 0.657, 0.59),
+        line("€ 6.88", 0.67, 0.670, 0.82),
+        line("Net", 0.27, 0.678, 0.34),
+        line("€ 40.50", 0.65, 0.697, 0.82),
+        line("Visa Credit", 0.27, 0.703, 0.52),
+    ]
+    result = extract(lines)
+    total = result.fields["total"]
+    assert total.value == "47.38"
+    assert total.confidence >= 0.8
+    [vat] = result.vat_lines
+    assert (str(vat.rate), str(vat.base), str(vat.vat)) == ("17.00", "40.50", "6.88")

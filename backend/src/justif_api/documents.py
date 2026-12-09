@@ -132,7 +132,10 @@ def _summary(doc: Document) -> DocumentOut:
         currency=f["currency"].value if "currency" in f else None,
         doc_type=f["doc_type"].value if "doc_type" in f else None,
         category=f["category"].value if "category" in f else None,
-        to_check=sum(1 for x in doc.fields if x.confidence < SAFE),
+        # Once validated, every value was confirmed by a person.
+        to_check=0
+        if doc.status in (DocumentStatus.VALIDATED, DocumentStatus.EXPORTED)
+        else sum(1 for x in doc.fields if x.confidence < SAFE),
         has_thumbnail=bool(doc.pages),
         image_version=doc.pages[0].image_version if doc.pages else 0,
         source=doc.source,

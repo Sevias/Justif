@@ -168,11 +168,13 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
   const [saved, setSaved] = useState(false)
   const [showOriginal, setShowOriginal] = useState(false)
   const isPdf = doc.content_type === 'application/pdf'
+  const validated = doc.status === 'validated' || doc.status === 'exported'
   const [cropping, setCropping] = useState(false)
   const current = doc.pages.find((p) => p.index === page)
 
   const fieldInfo = (name: FieldName): FieldInfo =>
     values[name] === initial[name] ? doc.fields[name] : edited(values[name])
+  const needsCheck = (f: FieldInfo) => ['check', 'doubt'].includes(confidenceLevel(f, validated).key)
   const detailsToCheck = FIELDS.filter((f) => !f.main && needsCheck(fieldInfo(f.name))).length
   const [detailsOpen, setDetailsOpen] = useState(() => detailsToCheck > 0)
   const toCheck = FIELDS.filter((f) => needsCheck(fieldInfo(f.name))).length
@@ -188,7 +190,7 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
           inputId: `field-${spec.name}`,
           page: f.page_index ?? 0,
           box: f.bbox,
-          level: confidenceLevel(fieldInfo(spec.name)).key,
+          level: confidenceLevel(fieldInfo(spec.name), validated).key,
           detail: !spec.main,
         },
       ]
@@ -202,7 +204,7 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
               inputId: `vat-${i}-base`,
               page: l.page_index ?? 0,
               box: l.bbox,
-              level: confidenceLevel(vatInfo(l)).key,
+              level: confidenceLevel(vatInfo(l), validated).key,
               detail: false,
             },
           ]
@@ -299,6 +301,7 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
     <FieldInput
       key={spec.name}
       spec={spec}
+      validated={validated}
       value={values[spec.name] ?? ''}
       field={fieldInfo(spec.name)}
       options={spec.options ? options.data?.[spec.options] : undefined}
@@ -447,7 +450,12 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
             <span className={`badge ${doc.status}`}>{STATUS_LABELS[doc.status] ?? doc.status}</span>
           </div>
           <p className="muted">
-            {toCheck > 0 ? `${toCheck} champ${toCheck > 1 ? 's' : ''} à vérifier` : 'Tout semble bon'} · {received}
+            {validated
+              ? 'Vérifié et validé'
+              : toCheck > 0
+                ? `${toCheck} champ${toCheck > 1 ? 's' : ''} à vérifier`
+                : 'Tout semble bon'}{' '}
+            · {received}
           </p>
           {doc.source === 'email' && doc.source_detail && <p className="muted small">{doc.source_detail}</p>}
           {doc.status === 'failed' && (
@@ -470,6 +478,7 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
           </div>
           <VatTable
             lines={vatLines}
+            validated={validated}
             onChange={(lines) => {
               setSaved(false)
               setVatLines(lines)
@@ -549,6 +558,7 @@ function FieldInput({
   value,
   field,
   options,
+  validated,
   onChange,
   onFocus,
 }: {
@@ -556,16 +566,17 @@ function FieldInput({
   value: string
   field: FieldInfo
   options: Option[] | undefined
+  validated: boolean
   onChange: (v: string) => void
   onFocus: () => void
 }) {
   const id = `field-${spec.name}`
-  const level = confidenceLevel(field).key
+  const level = confidenceLevel(field, validated).key
   return (
     <div className={`field level-${level}`}>
       <div className="field-head">
         <label htmlFor={id}>{spec.label}</label>
-        <ConfidencePill field={field} />
+        <ConfidencePill field={field} validated={validated} />
       </div>
       {spec.input === 'select' ? (
         <select id={id} value={value} onChange={(e) => onChange(e.target.value)} onFocus={onFocus}>
@@ -593,10 +604,12 @@ function FieldInput({
 
 function VatTable({
   lines,
+  validated,
   onChange,
   onFocus,
 }: {
   lines: VatLine[]
+  validated: boolean
   onChange: (lines: VatLine[]) => void
   onFocus: (index: number) => void
 }) {
@@ -633,7 +646,7 @@ function VatTable({
                   </td>
                 ))}
                 <td>
-                  <ConfidencePill field={vatInfo(l)} />
+                  <ConfidencePill field={vatInfo(l)} validated={validated} />
                 </td>
                 <td>
                   <button
@@ -686,11 +699,6 @@ function ZoneMark({ zone, active, onPick }: { zone: Zone; active: boolean; onPic
       <span className="zone-tag">{zone.label}</span>
     </button>
   )
-}
-
-function needsCheck(f: FieldInfo): boolean {
-  const level = confidenceLevel(f).key
-  return level === 'check' || level === 'doubt'
 }
 
 function vatInfo(l: VatLine): FieldInfo {

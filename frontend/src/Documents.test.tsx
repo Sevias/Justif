@@ -209,6 +209,26 @@ describe('documents', () => {
     expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'PATCH')).toBe(false) // nothing to save
   })
 
+  it('a validated document shows its values as confirmed, not as doubtful', async () => {
+    window.location.hash = '#/doc/d1'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url.endsWith('/auth/me')) return json(200, ME)
+        if (url.endsWith('/documents/options')) return json(200, OPTIONS)
+        if (url.endsWith('/documents/d1')) return json(200, { ...DOC, status: 'validated' })
+        return json(404, {})
+      }),
+    )
+    renderApp()
+    await screen.findByLabelText('Fournisseur')
+    expect(screen.getByText(/Vérifié et validé/)).toBeInTheDocument()
+    const head = (label: string) => screen.getByText(label, { selector: 'label' }).parentElement!
+    expect(within(head('Fournisseur')).getByText('Validé')).toBeInTheDocument()
+    expect(screen.queryByText(/Douteux|À vérifier ·/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Modifier : Fournisseur' })).toHaveClass('safe')
+  })
+
   it('switches between the cleaned image and the original photo', async () => {
     window.location.hash = '#/doc/d1'
     vi.stubGlobal(
