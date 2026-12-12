@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useRef, useState } from 'react'
 import { type DocumentSummary, type MailLog, type Options, api, pageUrl } from './api.ts'
 import FilterBar, { type FacetSpec } from './FilterBar.tsx'
-import Scanner from './Scanner.tsx'
+import Scanner, { type ScannerHandle } from './Scanner.tsx'
 import { type FacetKey, type Filters, NONE, add, facetValue, matches, monthLabel } from './filters.ts'
 import { PROCESSING, STATUS_LABELS, formatAmount, formatDate, openDocument, setFilters } from './route.ts'
 
@@ -41,6 +41,7 @@ export default function Inbox({ filters }: { filters: Filters }) {
   const facets = useFacets(options.data)
   const [notice, setNotice] = useState<string | null>(null)
   const [scanning, setScanning] = useState(false)
+  const scanner = useRef<ScannerHandle>(null)
   const upload = useMutation({
     mutationFn: api.upload,
     onSuccess: (results) => {
@@ -66,24 +67,29 @@ export default function Inbox({ filters }: { filters: Filters }) {
 
   return (
     <>
-      {scanning ? (
-        <Scanner
-          onNew={async (file) => {
-            const [got] = await api.upload([file])
-            void queryClient.invalidateQueries({ queryKey: ['documents'] })
-            if (!got) throw new Error('Envoi impossible, réessaie.')
-            return got.id
-          }}
-          onAddFace={async (id, file) => {
-            await api.addPage(id, file)
-            void queryClient.invalidateQueries({ queryKey: ['documents'] })
-          }}
-          onDone={() => setScanning(false)}
-        />
-      ) : (
+      {/* Always mounted: the tap on "Scanner" opens the camera in the same gesture. */}
+      <Scanner
+        ref={scanner}
+        open={scanning}
+        onNew={async (file) => {
+          const [got] = await api.upload([file])
+          void queryClient.invalidateQueries({ queryKey: ['documents'] })
+          if (!got) throw new Error('Envoi impossible, réessaie.')
+          return got.id
+        }}
+        onAddFace={async (id, file) => {
+          await api.addPage(id, file)
+          void queryClient.invalidateQueries({ queryKey: ['documents'] })
+        }}
+        onDone={() => setScanning(false)}
+      />
+      {!scanning && (
         <UploadBar
           onFiles={(files) => upload.mutate(files)}
-          onScan={() => setScanning(true)}
+          onScan={() => {
+            scanner.current?.start()
+            setScanning(true)
+          }}
           busy={upload.isPending}
         />
       )}

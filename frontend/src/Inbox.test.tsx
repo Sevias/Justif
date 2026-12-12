@@ -187,3 +187,26 @@ describe('email ingestion', () => {
     expect(screen.getByRole('button', { name: 'Copié ✓' })).toBeInTheDocument()
   })
 })
+
+describe('scan', () => {
+  it('opens the device camera as soon as "Scanner des tickets" is tapped', async () => {
+    renderApp()
+    const scan = await screen.findByRole('button', { name: 'Scanner des tickets' })
+    const camera = screen.getByTestId('camera-input')
+    const open = vi.spyOn(camera, 'click')
+
+    await userEvent.click(scan)
+
+    // The camera input was opened by the tap itself, and is still the same element.
+    expect(open).toHaveBeenCalledOnce()
+    expect(screen.getByTestId('camera-input')).toBe(camera)
+    // The scan screen is there to go on: next ticket, or the same document.
+    expect(screen.getByTestId('scanner')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Prendre une photo' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Terminer' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Terminer' }))
+    expect(screen.queryByTestId('scanner')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Scanner des tickets' })).toBeInTheDocument()
+  })
+})

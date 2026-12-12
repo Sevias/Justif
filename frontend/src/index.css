@@ -2439,3 +2439,9 @@ select:focus-visible {
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+/* Scan: big targets, easy to hit with a thumb */
+.scanner-actions button {
+  flex: 1 1 11rem;
+  padding: 0.9rem 1rem;
+}
