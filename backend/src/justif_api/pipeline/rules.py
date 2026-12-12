@@ -4,6 +4,7 @@ Categories are what the user picks in the review screen; each maps to a suggeste
 PCN account (Plan Comptable Normalisé, Luxembourg) that the accountant can override.
 """
 
+import re
 from dataclasses import dataclass
 
 
@@ -291,3 +292,10 @@ def valid_vat_number(vat: str) -> bool:
             and int(key) == (12 + 3 * (int(siren) % 97)) % 97
         )
     return False
+
+
+# Wording that says the buyer accounts for the VAT. Used by the extraction and the export.
+REVERSE_CHARGE = re.compile(
+    r"reverse charge|autoliquidation|cocontractant|art\.?\s*196|auto-liquidation|"
+    r"tva due par le|steuerschuldnerschaft"
+)

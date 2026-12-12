@@ -27,8 +27,7 @@ from justif_api.models import (
     Organization,
     TransactionLink,
 )
-from justif_api.pipeline.extract import _REVERSE_CHARGE
-from justif_api.pipeline.rules import CATEGORIES, PAYMENT_METHODS
+from justif_api.pipeline.rules import CATEGORIES, PAYMENT_METHODS, REVERSE_CHARGE
 from justif_api.split import amounts
 
 CENT = Decimal("0.01")
@@ -207,7 +206,7 @@ def _regime(
     doc: Document, country: str, org_country: str, rates: list[Decimal]
 ) -> tuple[str, list[Anomaly]]:
     text = odoo.fold(" ".join(it.get("text", "") for p in doc.pages for it in p.ocr))
-    if _REVERSE_CHARGE.search(text):
+    if REVERSE_CHARGE.search(text):
         return "autoliquidation", [
             Anomaly("regime_check", INFO, "Autoliquidation détectée dans le texte : à confirmer")
         ]

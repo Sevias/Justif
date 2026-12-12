@@ -14,7 +14,12 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from justif_api.pipeline.ocr import OcrLine
-from justif_api.pipeline.rules import ALL_RATES, CATEGORIES, valid_vat_number
+from justif_api.pipeline.rules import (
+    ALL_RATES,
+    CATEGORIES,
+    REVERSE_CHARGE,
+    valid_vat_number,
+)
 
 Box = tuple[float, float, float, float]
 
@@ -247,12 +252,6 @@ def _rates_in(row: Row) -> list[Decimal]:
 
 def _vat_ok(base: Decimal, vat: Decimal, rate: Decimal) -> bool:
     return abs(base * rate / 100 - vat) <= Decimal("0.015") + base * Decimal("0.0002")
-
-
-_REVERSE_CHARGE = re.compile(
-    r"reverse charge|autoliquidation|cocontractant|art\.?\s*196|auto-liquidation|"
-    r"tva due par le|steuerschuldnerschaft"
-)
 
 
 # "TVA (0%)" printed on a receipt: the supplier states that no VAT is charged.
@@ -722,7 +721,7 @@ def extract(lines: list[OcrLine], ctx: Context | None = None) -> Extraction:
 
     total, total_candidates = extract_total(rows)
     vat_lines = extract_vat_lines(rows)
-    reverse = bool(_REVERSE_CHARGE.search(full))
+    reverse = bool(REVERSE_CHARGE.search(full))
     if total.value is not None and (reverse or (not vat_lines and zero_vat_stated(full))):
         vat_lines = [VatLine(Decimal(0), Decimal(total.value), Decimal(0), 0.7)]
     reconcile(total, total_candidates, vat_lines)
