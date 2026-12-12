@@ -2385,16 +2385,12 @@ select:focus-visible {
   font-weight: 600;
 }
 
-/* Bank movement text: headline, ⓘ details (readable on a phone, no hover needed). */
+/* Bank movement text: headline and an ⓘ button opening the details in a dialog. */
 .bank-detail {
-  white-space: normal;
-  min-width: 0;
-}
-
-.bank-headline-row {
-  display: flex;
+  display: inline-flex;
   align-items: baseline;
-  gap: 0.35rem;
+  gap: 0.3rem;
+  max-width: 100%;
   min-width: 0;
 }
 
@@ -2409,30 +2405,50 @@ select:focus-visible {
   flex: none;
   border: 0;
   background: none;
-  padding: 0 0.25rem;
+  padding: 0 0.2rem;
   font-size: 0.95rem;
   line-height: 1;
   color: var(--accent, #1f3a5f);
   cursor: pointer;
 }
 
+.bank-dialog {
+  width: min(92vw, 28rem);
+  border: 0;
+  border-radius: 10px;
+  padding: 1.25rem;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
+}
+
+.bank-dialog::backdrop {
+  background: rgb(0 0 0 / 0.35);
+}
+
+.bank-dialog h3 {
+  margin: 0 0 0.75rem;
+}
+
+.bank-dialog form {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 1rem;
+}
+
 .bank-fields {
-  margin: 0.35rem 0 0;
-  padding: 0.4rem 0.6rem;
-  border-left: 2px solid var(--muted, #888);
-  font-size: 0.85rem;
+  margin: 0;
   display: grid;
-  gap: 0.25rem;
+  gap: 0.6rem;
+  font-size: 0.95rem;
 }
 
 .bank-fields div {
   display: grid;
-  grid-template-columns: minmax(6rem, auto) 1fr;
-  gap: 0.5rem;
+  gap: 0.1rem;
 }
 
 .bank-fields dt {
   color: var(--muted, #888);
+  font-size: 0.8rem;
 }
 
 .bank-fields dd {

@@ -1,21 +1,29 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import BankDetail from './BankDetail.tsx'
 
 const SALARY =
   'Payment order · Transfer Remittance Info: Salaires 05-06-07-08 2026 Beneficiary: Stéfanie François ' +
   'Beneficiary account: BE34103022933090 At: NICABEBBXXX - CRELAN SA/NV'
 
+// jsdom has no <dialog> support: a plain open flag is enough to check the behaviour.
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+    this.setAttribute('open', '')
+  })
+  HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+    this.removeAttribute('open')
+  })
+})
+
 describe('BankDetail', () => {
-  it('shows the headline only, and opens the details with the info button', async () => {
+  it('shows the headline, and the details open in a dialog from the info button', async () => {
     render(<BankDetail description={SALARY} />)
-    expect(screen.getByText('Salaires 05-06-07-08 2026')).toBeInTheDocument()
-    expect(screen.queryByText('BE34103022933090')).not.toBeInTheDocument()
+    expect(screen.getByText('Salaires 05-06-07-08 2026', { selector: '.bank-headline' })).toBeInTheDocument()
     const info = screen.getByRole('button', { name: 'Détails du paiement' })
-    expect(info).toHaveAttribute('aria-expanded', 'false')
     await userEvent.click(info)
-    expect(info).toHaveAttribute('aria-expanded', 'true')
+    expect(HTMLDialogElement.prototype.showModal).toHaveBeenCalled()
     expect(screen.getByText('BE34103022933090')).toBeInTheDocument()
     expect(screen.getByText('Stéfanie François')).toBeInTheDocument()
   })
