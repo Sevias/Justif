@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,6 +13,9 @@ class Settings(BaseSettings):
     s3_access_key: str = "justif"
     s3_secret_key: str = "justif-dev-secret"  # noqa: S105 (local dev default only)
     s3_bucket: str = "justif-documents"
+
+    # Passwords tried on protected PDFs (bank, payroll...), separated by "|".
+    pdf_passwords: SecretStr = SecretStr("")
 
     public_url: str = "http://localhost:8080"
     cookie_secure: bool = False

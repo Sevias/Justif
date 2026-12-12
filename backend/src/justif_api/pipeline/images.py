@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
+from justif_api.pipeline.pdf import open_pdf
+
 register_heif_opener()
 
 ACCEPTED_FORMATS = {"JPEG", "PNG", "WEBP", "HEIF", "MPO"}
@@ -61,12 +63,12 @@ class SourcePages:
 def load_pages(data: bytes) -> SourcePages:
     """Pages of an uploaded file: one photo, or the rendered pages of a PDF."""
     if data[:5] == b"%PDF-":
-        import pypdfium2 as pdfium  # type: ignore[import-untyped]
-
         try:
-            pdf = pdfium.PdfDocument(data)
+            pdf = open_pdf(data)
         except Exception as e:
-            raise UnsupportedFile("PDF illisible ou protégé par mot de passe.") from e
+            raise UnsupportedFile(
+                "PDF illisible, ou protégé par un mot de passe qui n’est pas enregistré."
+            ) from e
         try:
             count = len(pdf)
             if count == 0:

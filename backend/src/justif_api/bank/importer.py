@@ -19,6 +19,7 @@ from justif_api.bank.parsers import (
     parse_csv,
 )
 from justif_api.models import Account, BankTransaction, PaymentCard, Statement
+from justif_api.pipeline.pdf import open_pdf
 
 log = logging.getLogger("justif.bank")
 
@@ -26,9 +27,7 @@ log = logging.getLogger("justif.bank")
 def pdf_text(data: bytes, max_pages: int = 20) -> str:
     """The text layer of a PDF (empty for a scan). Telling a statement apart needs the
     first pages; importing one reads them all (a year of statements is ~60 pages)."""
-    import pypdfium2 as pdfium  # type: ignore[import-untyped]
-
-    pdf = pdfium.PdfDocument(data)
+    pdf = open_pdf(data)
     try:
         pages = range(min(len(pdf), max_pages))
         return "\n".join(pdf[i].get_textpage().get_text_range() for i in pages)
