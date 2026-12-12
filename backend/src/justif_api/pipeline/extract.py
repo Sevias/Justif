@@ -582,7 +582,8 @@ _DOCNUM = re.compile(
     re.IGNORECASE,
 )
 _DOCNUM_LABEL = re.compile(
-    r"^(n[°o]\s*document|document\s*n[°o]|invoice number|n[°o]\s*facture|r[ée]f[ée]rence)\s*:?$",
+    r"^(n[°o]\s*document|document\s*n[°o]|invoice number|n[°o]\s*facture|r[ée]f[ée]rence|"
+    r"justificatif\s*de\s*paiement)\s*:?$",
     re.IGNORECASE,
 )
 

@@ -37,6 +37,8 @@ export interface Me {
 
 export interface DocumentSummary {
   id: string
+  /** Other documents with the same date and total (probably the same receipt twice). */
+  same_as?: string[]
   status: string
   original_filename: string | null
   created_at: string
@@ -176,6 +178,13 @@ export interface Profile {
   members: { email: string; role: string }[]
 }
 
+export interface MailSender {
+  id: number
+  address: string
+  account_email: string
+  created_at: string
+}
+
 export const account = {
   profile: () => request<Profile>('/auth/profile'),
   changePassword: (current_password: string, new_password: string) =>
@@ -233,9 +242,63 @@ export interface Transaction {
   counterparty: string | null
   card_last4: string | null
   kind: 'payment' | 'card_settlement' | 'reimbursement' | 'income' | 'other'
-  status: 'open' | 'matched' | 'ignored'
+  status: 'open' | 'matched' | 'ignored' | 'internal'
+  label?: string | null
   settles_statement_id: string | null
   links: LinkedDoc[]
+}
+
+// ------------------------------------------------------------ reconciliation
+
+export type RecState = 'justified' | 'card' | 'suggested' | 'missing' | 'ignored' | 'internal' | 'income'
+
+export interface RecDoc {
+  id: string
+  supplier_name: string | null
+  date: string | null
+  doc_number?: string | null
+  total: string | null
+  paid_by: string | null
+}
+
+export interface RecLine {
+  id: string
+  date: string
+  amount: string
+  description: string
+  state: RecState
+  doc: RecDoc | null
+  label?: string | null
+}
+
+export interface RecCardBlock {
+  statement_id: string
+  card: string
+  closing: string | null
+  total: string | null
+  settled: boolean
+  lines: RecLine[]
+}
+
+export interface RecBankLine extends RecLine {
+  account: string
+  card: RecCardBlock | null
+}
+
+export interface RecMonthSummary {
+  month: string
+  bank: Partial<Record<RecState, number>>
+  card: Partial<Record<RecState, number>>
+  missing_amount: string
+  card_unsettled: number
+  orphan_docs: number
+}
+
+export interface RecMonth {
+  month: string
+  bank: RecBankLine[]
+  card_unsettled: RecCardBlock[]
+  orphan_docs: RecDoc[]
 }
 
 export const bank = {
@@ -259,8 +322,16 @@ export const bank = {
     }),
   unlink: (id: string, documentId: string) =>
     request<Transaction>(`/bank/transactions/${id}/links/${documentId}`, { method: 'DELETE' }),
-  ignore: (id: string, ignored: boolean) =>
-    request<Transaction>(`/bank/transactions/${id}/ignore`, { method: 'POST', body: JSON.stringify({ ignored }) }),
+  ignore: (id: string, ignored: boolean, label?: string) =>
+    request<Transaction>(`/bank/transactions/${id}/ignore`, {
+      method: 'POST',
+      body: JSON.stringify({ ignored, label: label ?? null }),
+    }),
+  internal: (id: string, internal: boolean) =>
+    request<Transaction>(`/bank/transactions/${id}/internal`, { method: 'POST', body: JSON.stringify({ internal }) }),
+  labels: () => request<string[]>('/bank/labels'),
+  reconciliation: () => request<RecMonthSummary[]>('/bank/reconciliation'),
+  reconciliationMonth: (month: string) => request<RecMonth>(`/bank/reconciliation/${month}`),
   rematch: () => request<Record<string, number>>('/bank/match', { method: 'POST' }),
 }
 
@@ -278,11 +349,21 @@ export const api = {
   document: (id: string) => request<DocumentDetail>(`/documents/${id}`),
   options: () => request<Options>('/documents/options'),
   mailInfo: () => request<MailInfo>('/mail/info'),
+  mailSenders: () => request<MailSender[]>('/mail/senders'),
+  addMailSender: (address: string) =>
+    request<MailSender>('/mail/senders', { method: 'POST', body: JSON.stringify({ address }) }),
+  removeMailSender: (id: number) => request<void>(`/mail/senders/${id}`, { method: 'DELETE' }),
   mailLog: () => request<MailLog[]>('/mail/messages'),
   upload: (files: File[]) => {
     const form = new FormData()
     for (const f of files) form.append('files', f)
     return request<UploadResult[]>('/documents', { method: 'POST', body: form })
+  },
+  /** Another photo of the same document: its verso, or its next page. */
+  addPage: (id: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<void>(`/documents/${id}/pages`, { method: 'POST', body: form })
   },
   update: (id: string, patch: DocumentPatch) =>
     request<DocumentDetail>(`/documents/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),

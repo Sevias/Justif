@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { type Profile, account, api } from './api.ts'
+import { type MailSender, type Profile, account, api } from './api.ts'
 import { formatDate } from './route.ts'
 
 const ROLES: Record<string, string> = { owner: 'Propriétaire', member: 'Membre', accountant: 'Comptable' }
@@ -36,6 +36,7 @@ export default function ProfilePage() {
       <PasswordForm />
       <Sessions profile={p} />
       <Organization profile={p} />
+      <MailSenders owner={p.role === 'owner'} />
     </div>
   )
 }
@@ -227,6 +228,87 @@ function Organization({ profile }: { profile: Profile }) {
           </li>
         ))}
       </ul>
+    </section>
+  )
+}
+
+/** Addresses whose forwarded documents are accepted (the owner manages them). */
+function MailSenders({ owner }: { owner: boolean }) {
+  const queryClient = useQueryClient()
+  const [address, setAddress] = useState('')
+  const senders = useQuery({ queryKey: ['mail-senders'], queryFn: api.mailSenders })
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['mail-senders'] })
+    void queryClient.invalidateQueries({ queryKey: ['mail-info'] })
+  }
+  const add = useMutation({
+    mutationFn: () => api.addMailSender(address.trim()),
+    onSuccess: () => {
+      setAddress('')
+      refresh()
+    },
+  })
+  const remove = useMutation({ mutationFn: (id: number) => api.removeMailSender(id), onSuccess: refresh })
+  const list: MailSender[] = senders.data ?? []
+  return (
+    <section className="card group">
+      <h3>Expéditeurs acceptés</h3>
+      <p className="muted small">
+        Les justificatifs transférés depuis ces adresses arrivent dans l’Inbox, comme ceux envoyés depuis ton adresse de
+        connexion.
+      </p>
+      {senders.error && <p className="error">{senders.error.message}</p>}
+      <ul className="members">
+        {list.map((s) => (
+          <li key={s.id}>
+            {s.address}
+            {owner && (
+              <button
+                type="button"
+                className="secondary small"
+                disabled={remove.isPending}
+                aria-label={`Retirer ${s.address}`}
+                onClick={() => remove.mutate(s.id)}
+              >
+                Retirer
+              </button>
+            )}
+          </li>
+        ))}
+        {!senders.isPending && list.length === 0 && <li className="muted">Aucune adresse ajoutée.</li>}
+      </ul>
+      {(add.error || remove.error) && (
+        <p className="error" role="alert">
+          {(add.error ?? remove.error)?.message}
+        </p>
+      )}
+      {owner ? (
+        <form
+          className="password-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (address.trim()) add.mutate()
+          }}
+        >
+          <div className="field">
+            <label htmlFor="sender-address">Adresse à accepter</label>
+            <input
+              id="sender-address"
+              type="email"
+              placeholder="perso@exemple.lu"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+            />
+          </div>
+          <div className="actions">
+            <button type="submit" disabled={!address.trim() || add.isPending}>
+              Ajouter
+            </button>
+          </div>
+        </form>
+      ) : (
+        <p className="muted small">Seul le propriétaire du compte peut modifier cette liste.</p>
+      )}
     </section>
   )
 }

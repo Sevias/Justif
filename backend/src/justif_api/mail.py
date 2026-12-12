@@ -1,7 +1,7 @@
 """Email ingestion: forward a receipt or an invoice to a dedicated mailbox.
 
 The worker reads the mailbox over IMAP every minute. Each new message is accepted
-only if its sender is a known account (or one of its declared aliases) and, by
+only if its sender is a known account (or one of the senders declared in Mon compte) and, by
 default, if the receiving mail server vouches for the sender's domain (DKIM/DMARC):
 otherwise anyone could put documents into the books by spoofing a From line.
 Accepted attachments (PDF and photos) go through the same path as a web upload.
@@ -20,15 +20,15 @@ from datetime import datetime
 from email.message import EmailMessage
 from email.utils import getaddresses
 
-from fastapi import APIRouter
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Response, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from justif_api.auth import Authenticated, DbSession
 from justif_api.config import Settings, get_settings
 from justif_api.ingest import IngestedStatement, RejectedFile, ingest_any, sniff_content_type
-from justif_api.models import MailMessage, Membership, User
+from justif_api.models import MailMessage, MailSender, Membership, Role, User
 
 log = logging.getLogger("justif.mail")
 
@@ -58,15 +58,6 @@ def parse(raw: bytes) -> EmailMessage:
 def sender_address(msg: EmailMessage) -> str:
     pairs = getaddresses([str(msg.get("From", ""))])
     return pairs[0][1].strip().lower() if pairs else ""
-
-
-def sender_aliases(settings: Settings) -> dict[str, str]:
-    out = {}
-    for item in settings.mail_sender_aliases.split(","):
-        if "=" in item:
-            alias, account = item.split("=", 1)
-            out[alias.strip().lower()] = account.strip().lower()
-    return out
 
 
 def is_authenticated(msg: EmailMessage, sender: str) -> bool:
@@ -110,6 +101,42 @@ def attachments(msg: EmailMessage) -> list[Attachment]:
     return out
 
 
+# A subject with one of these words sends the PDFs to reconciliation (card statements),
+# never to the receipts: "Relevé Visa novembre", "Réconciliation", "Mouvements compte".
+RECONCILIATION_WORDS = re.compile(
+    r"\b(relev[ée]s?|r[ée]conciliations?|rapprochements?|mouvements?|statements?)\b",
+    re.IGNORECASE,
+)
+
+
+def is_for_reconciliation(subject: str | None) -> bool:
+    return bool(subject and RECONCILIATION_WORDS.search(subject))
+
+
+def resolve_sender(db: Session, sender: str) -> tuple[User, Membership] | None:
+    """The account a sender files under: the one its declared sender points to, else the
+    sender's own account when its address is a login. None when neither exists."""
+    declared = db.scalars(select(MailSender).where(MailSender.address == sender)).first()
+    if declared is not None:
+        user = db.get(User, declared.user_id)
+        membership = db.scalars(
+            select(Membership).where(
+                Membership.user_id == declared.user_id,
+                Membership.organization_id == declared.organization_id,
+            )
+        ).first()
+    else:
+        user = db.scalars(select(User).where(func.lower(User.email) == sender)).first()
+        membership = (
+            db.scalars(select(Membership).where(Membership.user_id == user.id)).first()
+            if user
+            else None
+        )
+    if user is None or membership is None:
+        return None
+    return user, membership
+
+
 def handle_message(db: Session, raw: bytes, settings: Settings) -> MailMessage:
     """Process one raw message; returns its log entry (already committed)."""
     msg = parse(raw)
@@ -126,17 +153,12 @@ def handle_message(db: Session, raw: bytes, settings: Settings) -> MailMessage:
     )
     db.add(entry)
 
-    account = sender_aliases(settings).get(sender, sender)
-    user = db.scalars(select(User).where(func.lower(User.email) == account)).first()
-    membership = (
-        db.scalars(select(Membership).where(Membership.user_id == user.id)).first()
-        if user
-        else None
-    )
-    if user is None or membership is None:
+    resolved = resolve_sender(db, sender)
+    if resolved is None:
         entry.status, entry.detail = "unknown_sender", "Expéditeur inconnu : message ignoré."
         db.commit()
         return entry
+    user, membership = resolved
     entry.organization_id = membership.organization_id
     if settings.mail_require_auth and not is_authenticated(msg, sender):
         entry.status = "not_authenticated"
@@ -144,6 +166,7 @@ def handle_message(db: Session, raw: bytes, settings: Settings) -> MailMessage:
         db.commit()
         return entry
 
+    for_reconciliation = is_for_reconciliation(subject)
     files = attachments(msg)
     if not files:
         entry.status = "no_attachment"
@@ -162,6 +185,7 @@ def handle_message(db: Session, raw: bytes, settings: Settings) -> MailMessage:
                 data=att.data,
                 source="email",
                 source_detail=f"{subject or '(sans objet)'} — {sender}",
+                statements_only=for_reconciliation,
             )
         except RejectedFile as exc:
             notes.append(str(exc))
@@ -170,7 +194,9 @@ def handle_message(db: Session, raw: bytes, settings: Settings) -> MailMessage:
             if got.duplicate:
                 notes.append(f"{att.filename or 'relevé'} : déjà importé")
             else:
-                notes.append(f"{att.filename or 'relevé'} : relevé bancaire importé")
+                card = got.statement.format == "card_pdf"
+                what = "relevé de carte" if card else "relevé bancaire"
+                notes.append(f"{att.filename or 'relevé'} : {what} importé")
                 created += 1
             continue
         if got.duplicate:
@@ -200,7 +226,9 @@ def poll(db: Session, settings: Settings, limit: int = 50) -> int:
         typ, _ = imap.select(_quote(settings.mail_imap_folder))
         if typ != "OK":
             raise RuntimeError(f"cannot open folder {settings.mail_imap_folder}")
-        typ, data = imap.uid("SEARCH", "UNSEEN")
+        # With a done folder, everything still in the source folder is unprocessed, even
+        # if someone opened it in webmail first; without one, the \Seen flag is the marker.
+        typ, data = imap.uid("SEARCH", "ALL" if done else "UNSEEN")
         uids = data[0].split()[:limit] if typ == "OK" and data and data[0] else []
         for uid in uids:
             typ, parts = imap.uid("FETCH", uid, "(BODY.PEEK[])")
@@ -254,14 +282,14 @@ class MailMessageOut(BaseModel):
 
 
 @router.get("/info")
-def mail_info(current: Authenticated) -> MailInfo:
+def mail_info(current: Authenticated, db: DbSession) -> MailInfo:
     settings = get_settings()
     me = current.user.email.lower()
-    senders = [me] + [a for a, acc in sender_aliases(settings).items() if acc == me]
+    declared = db.scalars(select(MailSender.address).where(MailSender.user_id == current.user.id))
     return MailInfo(
         enabled=settings.mail_enabled,
         address=settings.mail_address or settings.mail_imap_user or None,
-        senders=senders,
+        senders=[me, *declared],
     )
 
 
@@ -269,7 +297,10 @@ def mail_info(current: Authenticated) -> MailInfo:
 def mail_messages(current: Authenticated, db: DbSession) -> list[MailMessageOut]:
     """Recent messages from this organization's senders (accepted or not)."""
     me = current.user.email.lower()
-    mine = [me] + [a for a, acc in sender_aliases(get_settings()).items() if acc == me]
+    mine = [
+        me,
+        *db.scalars(select(MailSender.address).where(MailSender.user_id == current.user.id)),
+    ]
     rows = db.scalars(
         select(MailMessage)
         .where(
@@ -289,3 +320,67 @@ def mail_messages(current: Authenticated, db: DbSession) -> list[MailMessageOut]
         )
         for m in rows
     ]
+
+
+# ---------------------------------------------------------- accepted senders
+
+ADDRESS = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class MailSenderIn(BaseModel):
+    address: str = Field(min_length=3, max_length=320)
+
+
+class MailSenderOut(BaseModel):
+    id: int
+    address: str
+    account_email: str
+    created_at: datetime
+
+
+def _sender_out(row: MailSender) -> MailSenderOut:
+    return MailSenderOut(
+        id=row.id, address=row.address, account_email=row.user.email, created_at=row.created_at
+    )
+
+
+@router.get("/senders")
+def list_senders(current: Authenticated, db: DbSession) -> list[MailSenderOut]:
+    """Addresses whose forwarded documents are accepted in this organization."""
+    rows = db.scalars(
+        select(MailSender)
+        .where(MailSender.organization_id == current.organization.id)
+        .order_by(MailSender.address)
+    )
+    return [_sender_out(r) for r in rows]
+
+
+@router.post("/senders", status_code=status.HTTP_201_CREATED)
+def add_sender(body: MailSenderIn, current: Authenticated, db: DbSession) -> MailSenderOut:
+    """Accept an address; its documents are filed under the owner's account."""
+    if current.membership.role != Role.OWNER:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Réservé au propriétaire du compte")
+    address = body.address.strip().lower()
+    if not ADDRESS.match(address):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Adresse e-mail invalide")
+    if db.scalars(select(MailSender).where(MailSender.address == address)).first() is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Cette adresse est déjà acceptée")
+    row = MailSender(
+        organization_id=current.organization.id, user_id=current.user.id, address=address
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _sender_out(row)
+
+
+@router.delete("/senders/{sender_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_sender(sender_id: int, current: Authenticated, db: DbSession) -> Response:
+    if current.membership.role != Role.OWNER:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Réservé au propriétaire du compte")
+    row = db.get(MailSender, sender_id)
+    if row is None or row.organization_id != current.organization.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Expéditeur introuvable")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

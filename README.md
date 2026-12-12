@@ -54,17 +54,81 @@ the API image stays without it.
 
 Forward a receipt or invoice (PDF or photo attached) to a mailbox dedicated to Justif;
 the worker reads it over IMAP every minute and files the attachments like an upload.
+One mailbox serves both environments: production reads `INBOX`, the test environment
+reads its own folder, filled by a filter on a `+test` address. Each side only ever sees
+its own messages.
 
-1. Create a dedicated mailbox (e.g. a new Gmail account), turn on 2-step verification
-   and create an app password.
-2. In `.env`: `MAIL_IMAP_HOST=imap.gmail.com`, `MAIL_IMAP_USER`, `MAIL_IMAP_PASSWORD`,
-   then `docker compose up -d`.
-3. Only mail from an account's own address is accepted; list other sending addresses in
-   `MAIL_SENDER_ALIASES` (`alias@x=account@y,...`). The sender must also pass DKIM/DMARC
-   at the receiving server, so a forged `From:` is refused.
+| | Send to | Folder read (`MAIL_IMAP_FOLDER`) | Moved to once handled (`MAIL_DONE_FOLDER`) |
+|---|---|---|---|
+| Production | `justif@gmail.com` | `INBOX` | `Justif` |
+| Test | `justif+test@gmail.com` | `Justif-test` | `Justif-test-done` |
 
-Read messages are moved to the `Justif` folder. Each one, accepted or refused, shows
-under "Derniers mails reçus" in the inbox.
+### 1. Mailbox (once)
+
+1. Create a dedicated Gmail account (e.g. `justif@gmail.com`), turn on 2-step verification,
+   then create an app password (myaccount.google.com/apppasswords).
+2. Gmail settings → *Forwarding and POP/IMAP* → IMAP enabled. Under *Labels*, keep
+   "Show in IMAP" ticked for the labels below.
+3. Create a filter: *To* `justif+test@gmail.com` → **Skip the Inbox** and
+   **Apply the label** `Justif-test` (create it). Skipping the inbox is what keeps test
+   mail away from production. Do not tick "Mark as read" (harmless, but not needed).
+4. The `Justif` and `Justif-test-done` labels are created by the worker on first run.
+   Use ASCII folder names only.
+
+### 2. Test environment (`.env` on your laptop)
+
+```
+MAIL_IMAP_HOST=imap.gmail.com
+MAIL_IMAP_USER=justif@gmail.com
+MAIL_IMAP_PASSWORD=<app password>
+MAIL_IMAP_FOLDER=Justif-test
+MAIL_DONE_FOLDER=Justif-test-done
+MAIL_ADDRESS=justif+test@gmail.com
+```
+
+Then `docker compose up -d` (or `make up`). The app shows `justif+test@gmail.com` as the
+address to forward to.
+
+### 3. Production (Coolify environment variables)
+
+Same host, user and password; `MAIL_IMAP_FOLDER=INBOX`, `MAIL_DONE_FOLDER=Justif`,
+`MAIL_ADDRESS` empty. Never give production the test folder, nor the test environment
+`INBOX`: whichever reads a message first moves it, and the other never sees it.
+
+### 4. Sending a document
+
+1. From the email address of your Justif account (or an address added under
+   *Mon compte › Expéditeurs acceptés*), forward the receipt with its PDF or
+   photo attached. Bank statements (CAMT.053 XML, CSV) are accepted too.
+   For reconciliation, put *relevé*, *réconciliation*, *rapprochement* or *mouvement* in the
+   subject: every PDF of that message is then imported as a card statement, never as a
+   receipt (the card PDF needs a text layer: the issuer's download, not a scan).
+2. Within a minute or two it appears in the inbox, with the result under
+   "Derniers mails reçus". The message leaves the folder (`Justif-test` → `Justif-test-done`).
+3. Statuses: `accepted`; `no_attachment` (no PDF/photo, or only small images such as
+   signature logos; receipts written in the email body are not read yet);
+   `unknown_sender`; `not_authenticated` (the sender's domain failed DKIM/DMARC, so a forged
+   `From:` is refused).
+
+Opening a message in Gmail before the worker reads it does not matter: everything still
+in the folder is read. Each message is read once: the done folder, a log by Message-ID,
+and a file hash per organization (the same PDF sent twice gives "déjà reçu").
+
+### 5. Checking and troubleshooting
+
+- Worker log: `docker compose logs -f worker | grep justif.mail`
+  (one line per message: `mail <uid> from <sender>: <status>`).
+- A message that stays in the folder is one that failed: its error is in the log, and it is
+  retried every minute.
+- To read a message again **in the same environment**, re-forwarding is the way (a new
+  Message-ID); moving it back from the done folder is ignored, since it is already logged.
+
+### 6. Replaying test mail into production
+
+Production keeps its own log, so it has never seen the test messages. In Gmail, select
+messages under `Justif-test-done`, remove that label and **Move to Inbox**: production
+imports them at its next poll, with its own pipeline. Only the raw mail is replayed:
+corrections, crops and validations made in the test environment are not carried over.
 
 ## Deploying on Coolify (`apps` VM, Tailscale only)
 

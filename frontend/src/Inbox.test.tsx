@@ -175,7 +175,15 @@ describe('email ingestion', () => {
   it('shows the forwarding address and why a message was refused', async () => {
     renderApp()
     expect(await screen.findByText('justif@example.net')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Derniers mails reçus' }))
-    expect(await screen.findByText('expéditeur non vérifié')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Derniers mails reçus/ }))
+    const table = await screen.findByRole('table')
+    expect(within(table).getByText('Non authentifié')).toBeInTheDocument()
+    expect(within(table).getByText(/DKIM\/DMARC/)).toBeInTheDocument() // what to do about it
+    // The address is copied even where the clipboard API is missing (plain http).
+    const exec = vi.fn(() => true)
+    document.execCommand = exec
+    await userEvent.click(screen.getByRole('button', { name: 'Copier l’adresse' }))
+    expect(exec).toHaveBeenCalledWith('copy')
+    expect(screen.getByRole('button', { name: 'Copié ✓' })).toBeInTheDocument()
   })
 })

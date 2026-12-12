@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useRef, useState } from 'react'
-import { type DocumentSummary, type Options, api, pageUrl } from './api.ts'
+import { type DocumentSummary, type MailLog, type Options, api, pageUrl } from './api.ts'
 import FilterBar, { type FacetSpec } from './FilterBar.tsx'
+import Scanner from './Scanner.tsx'
 import { type FacetKey, type Filters, NONE, add, facetValue, matches, monthLabel } from './filters.ts'
 import { PROCESSING, STATUS_LABELS, formatAmount, formatDate, openDocument, setFilters } from './route.ts'
 
@@ -39,6 +40,7 @@ export default function Inbox({ filters }: { filters: Filters }) {
   const options = useQuery({ queryKey: ['options'], queryFn: api.options, staleTime: Infinity })
   const facets = useFacets(options.data)
   const [notice, setNotice] = useState<string | null>(null)
+  const [scanning, setScanning] = useState(false)
   const upload = useMutation({
     mutationFn: api.upload,
     onSuccess: (results) => {
@@ -64,7 +66,27 @@ export default function Inbox({ filters }: { filters: Filters }) {
 
   return (
     <>
-      <UploadBar onFiles={(files) => upload.mutate(files)} busy={upload.isPending} />
+      {scanning ? (
+        <Scanner
+          onNew={async (file) => {
+            const [got] = await api.upload([file])
+            void queryClient.invalidateQueries({ queryKey: ['documents'] })
+            if (!got) throw new Error('Envoi impossible, réessaie.')
+            return got.id
+          }}
+          onAddFace={async (id, file) => {
+            await api.addPage(id, file)
+            void queryClient.invalidateQueries({ queryKey: ['documents'] })
+          }}
+          onDone={() => setScanning(false)}
+        />
+      ) : (
+        <UploadBar
+          onFiles={(files) => upload.mutate(files)}
+          onScan={() => setScanning(true)}
+          busy={upload.isPending}
+        />
+      )}
       <MailHint />
       {upload.isPending && <p className="muted">Envoi en cours…</p>}
       {upload.error && (
@@ -93,7 +115,7 @@ export default function Inbox({ filters }: { filters: Filters }) {
       {documents.data?.length === 0 && (
         <div className="empty card">
           <p>Aucun justificatif pour l’instant.</p>
-          <p className="muted">Prends un ticket en photo ou ajoute des fichiers ci-dessus.</p>
+          <p className="muted">Scanne un ticket en photo ou ajoute des fichiers ci-dessus.</p>
         </div>
       )}
       {all.length > 0 && (
@@ -144,8 +166,15 @@ function Reimbursements({ docs, onShow }: { docs: DocumentSummary[]; onShow: () 
 type LabelFn = (key: FacetKey, v: string) => string
 type PickFn = (key: FacetKey, v: string) => void
 
-function UploadBar({ onFiles, busy }: { onFiles: (files: File[]) => void; busy: boolean }) {
-  const camera = useRef<HTMLInputElement>(null)
+function UploadBar({
+  onFiles,
+  onScan,
+  busy,
+}: {
+  onFiles: (files: File[]) => void
+  onScan: () => void
+  busy: boolean
+}) {
   const picker = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
 
@@ -168,25 +197,13 @@ function UploadBar({ onFiles, busy }: { onFiles: (files: File[]) => void; busy: 
         take(e.dataTransfer.files)
       }}
     >
-      <button type="button" disabled={busy} onClick={() => camera.current?.click()}>
-        Prendre une photo
+      <button type="button" disabled={busy} onClick={onScan}>
+        Scanner des tickets
       </button>
       <button type="button" className="secondary" disabled={busy} onClick={() => picker.current?.click()}>
         Ajouter des fichiers
       </button>
       <span className="muted hint">ou glisse tes photos, PDF et relevés ici</span>
-      <input
-        ref={camera}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        hidden
-        data-testid="camera-input"
-        onChange={(e) => {
-          take(e.target.files)
-          e.target.value = ''
-        }}
-      />
       <input
         ref={picker}
         type="file"
@@ -203,43 +220,140 @@ function UploadBar({ onFiles, busy }: { onFiles: (files: File[]) => void; busy: 
   )
 }
 
-const MAIL_STATUS: Record<string, string> = {
-  accepted: 'reçu',
-  no_attachment: 'aucune pièce jointe utilisable',
-  unknown_sender: 'expéditeur non autorisé',
-  not_authenticated: 'expéditeur non vérifié',
-  error: 'erreur',
+/** Outcome of a received mail: a short label and its tone. */
+function mailResult(m: MailLog): { label: string; tone: 'ok' | 'neutral' | 'bad' } {
+  switch (m.status) {
+    case 'accepted':
+      return { label: `${m.document_count} importé${m.document_count > 1 ? 's' : ''}`, tone: 'ok' }
+    case 'no_attachment':
+      return m.detail?.includes('déjà')
+        ? { label: 'Déjà reçu', tone: 'neutral' }
+        : { label: 'Aucune pièce jointe', tone: 'neutral' }
+    case 'unknown_sender':
+      return { label: 'Expéditeur inconnu', tone: 'bad' }
+    case 'not_authenticated':
+      return { label: 'Non authentifié', tone: 'bad' }
+    default:
+      return { label: 'Erreur', tone: 'bad' }
+  }
 }
 
-/** "Forward to ..." line, with the recent messages and why some were refused. */
+const MAIL_HELP: Record<string, string> = {
+  unknown_sender: 'Envoie depuis l’adresse de ton compte, ou ajoute-la dans Mon compte › Expéditeurs acceptés.',
+  not_authenticated: 'Le domaine d’envoi n’a pas passé DKIM/DMARC : renvoie-le depuis ta propre boîte.',
+  no_attachment: 'Joins le ticket en PDF ou en photo.',
+}
+
+/** Copy text, also where the clipboard API is missing (plain http on a private network). */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // fall back below
+  }
+  const area = document.createElement('textarea')
+  area.value = text
+  area.setAttribute('readonly', '')
+  area.style.position = 'fixed'
+  area.style.opacity = '0'
+  document.body.appendChild(area)
+  area.select()
+  const ok = document.execCommand('copy')
+  area.remove()
+  return ok
+}
+
+const mailTime = (iso: string) => {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime())
+    ? iso
+    : `${d.toLocaleDateString('fr-LU', { day: '2-digit', month: '2-digit' })} ${d.toLocaleTimeString('fr-LU', { hour: '2-digit', minute: '2-digit' })}`
+}
+
+/** Forwarding address with a copy button, and the recent messages with what became of them. */
 function MailHint() {
   const info = useQuery({ queryKey: ['mail-info'], queryFn: api.mailInfo, staleTime: Infinity })
   const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState<boolean | null>(null)
   const log = useQuery({ queryKey: ['mail-log'], queryFn: api.mailLog, enabled: open })
   if (!info.data?.enabled || !info.data.address) return null
+  const address = info.data.address
   return (
-    <div className="mail-hint muted">
-      <span>
-        Par mail : transfère tes factures à <strong>{info.data.address}</strong> depuis{' '}
-        {info.data.senders.join(' ou ')}.
-      </span>{' '}
-      <button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}>
-        Derniers mails reçus
-      </button>
+    <div className="mail">
+      <div className="mail-bar card">
+        <span className="mail-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <rect x="3" y="5" width="18" height="14" rx="2" />
+            <path d="M3 7l9 6 9-6" />
+          </svg>
+        </span>
+        <div className="mail-text">
+          <span>
+            Transfère tes tickets à <strong>{address}</strong>
+          </span>
+          <span className="muted small">
+            Depuis {info.data.senders.join(' ou ')}. Relevés de carte ou de compte : mets « relevé » dans l’objet.
+          </span>
+        </div>
+        <div className="mail-actions">
+          <button type="button" className="secondary small-btn" onClick={() => void copyText(address).then(setCopied)}>
+            {copied ? 'Copié ✓' : 'Copier l’adresse'}
+          </button>
+          <button type="button" className="small-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+            Derniers mails reçus {open ? '▴' : '▾'}
+          </button>
+        </div>
+        {copied === false && (
+          <p className="error small" role="alert">
+            Copie impossible ici : sélectionne l’adresse à la main.
+          </p>
+        )}
+      </div>
       {open && (
-        <ul className="mail-log">
-          {log.data?.length === 0 && <li>Aucun mail reçu pour l’instant.</li>}
-          {log.data?.map((m, i) => (
-            <li key={i}>
-              {formatDate(m.created_at.slice(0, 10))} · {m.subject ?? '(sans objet)'} ·{' '}
-              <span className={m.status === 'accepted' ? 'ok' : 'warn'}>
-                {MAIL_STATUS[m.status] ?? m.status}
-                {m.status === 'accepted' && ` (${m.document_count} doc.)`}
-              </span>
-              {m.detail && <span> — {m.detail}</span>}
-            </li>
-          ))}
-        </ul>
+        <div className="mail-log">
+          {log.isPending && <p className="muted">Chargement…</p>}
+          {log.data?.length === 0 && <p className="muted">Aucun mail reçu pour l’instant.</p>}
+          {log.data && log.data.length > 0 && (
+            <div className="table-scroll">
+              <table className="mail-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Reçu</th>
+                    <th scope="col">Objet</th>
+                    <th scope="col">Résultat</th>
+                    <th scope="col">Détail</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {log.data.map((m, i) => {
+                    const r = mailResult(m)
+                    const help = r.tone !== 'ok' && r.label !== 'Déjà reçu' ? MAIL_HELP[m.status] : null
+                    return (
+                      <tr key={i}>
+                        <td className="mail-when">{mailTime(m.created_at)}</td>
+                        <td>
+                          <strong>{m.subject || '(sans objet)'}</strong>
+                          <span className="muted small mail-from">{m.sender}</span>
+                        </td>
+                        <td>
+                          <span className={`mail-chip ${r.tone}`}>{r.label}</span>
+                        </td>
+                        <td className="mail-detail">
+                          {m.detail && <span>{m.detail.replaceAll('; ', ' · ')}</span>}
+                          {help && <span className="muted small">{help}</span>}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="muted small">Les 20 derniers mails. Un mail refusé n’est pas réessayé : renvoie-le une fois corrigé.</p>
+        </div>
       )}
     </div>
   )
@@ -326,13 +440,18 @@ function Status({ doc }: { doc: DocumentSummary }) {
 
 function DocumentRow({ doc, label, pick }: { doc: DocumentSummary; label: LabelFn; pick: PickFn }) {
   return (
-    <li className="card doc">
+    <li className={`card doc${doc.same_as?.length ? ' duplicate' : ''}`}>
       <Thumb doc={doc} className="thumb" />
       <span className="doc-main">
         <strong>
           <DocLink doc={doc} />
         </strong>
         <Chips doc={doc} label={label} pick={pick} />
+        {doc.same_as && doc.same_as.length > 0 && (
+          <span className="dup-flag" title="Même date et même montant qu’un autre justificatif">
+            Doublon possible : même date et même montant
+          </span>
+        )}
       </span>
       <span className="doc-side">
         {doc.total && <span className="amount">{formatAmount(doc.total, doc.currency)}</span>}

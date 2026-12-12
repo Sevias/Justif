@@ -23,7 +23,7 @@ def ping(message: str = "pong") -> str:
 
 
 @app.task(name="process_document", queue="documents", retry=2)
-def process_document(document_id: str) -> None:
+def process_document(document_id: str, keep_edits: bool = False) -> None:
     from justif_api.db import get_sessionmaker
     from justif_api.models import Document, DocumentStatus
     from justif_api.processing import process
@@ -31,7 +31,7 @@ def process_document(document_id: str) -> None:
     doc_id = uuid.UUID(document_id)
     with get_sessionmaker()() as db:
         try:
-            process(db, doc_id)
+            process(db, doc_id, keep_edits=keep_edits)
         except Exception as exc:
             db.rollback()
             doc = db.get(Document, doc_id)

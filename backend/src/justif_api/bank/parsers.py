@@ -217,13 +217,29 @@ _COLS = {
     "debit": re.compile(r"^(d[ée]bit|soll|withdrawal)"),
     "credit": re.compile(r"^(cr[ée]dit|haben|deposit)"),
     "description": re.compile(
-        r"^(libell[ée]|description|communication|d[ée]tail|verwendungszweck|texte|motif|op[ée]ration)"
+        r"^(libell[ée]|description|communication|d[ée]tail|verwendungszweck|texte|motif|"
+        r"op[ée]ration|message)"
     ),
+    # BILnet: "Name" is the kind of movement ("Monthly Visa payment"), not a person.
+    "label": re.compile(r"^(name|type|nature)$"),
     "counterparty": re.compile(
         r"^(contrepartie|b[ée]n[ée]ficiaire|nom|counterparty|payee|empf[äa]nger)"
     ),
     "currency": re.compile(r"^(devise|currency|w[äa]hrung)"),
 }
+
+
+_IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b")
+
+
+def _iban_in(text: str) -> str | None:
+    """The first valid IBAN (checksum) in free text, spaces removed."""
+    for m in _IBAN.finditer(text):
+        iban = m.group(0).replace(" ", "")
+        digits = "".join(str(int(c, 36)) for c in iban[4:] + iban[:4])
+        if int(digits) % 97 == 1:
+            return iban
+    return None
 
 
 def _sniff_delimiter(line: str) -> str:
@@ -253,8 +269,10 @@ def parse_csv(data: bytes) -> ParsedStatement:
         raise StatementError("En-tête CSV non reconnu (colonnes date et montant attendues)")
     start, cols = found
     delimiter = _sniff_delimiter(lines[start])
+    # The account is often named in the title lines ("LU29 0024 ... Current account").
+    iban = _iban_in("\n".join(lines[:start]))
     reader = csv.reader(io.StringIO("\n".join(lines[start + 1 :])), delimiter=delimiter)
-    out = ParsedStatement("csv")
+    out = ParsedStatement("csv", iban=iban)
     for cells in reader:
 
         def get(key: str, cells: list[str] = cells) -> str:
@@ -271,7 +289,7 @@ def parse_csv(data: bytes) -> ParsedStatement:
             amount = (credit or Decimal(0)) - abs(debit or Decimal(0))
         if amount is None:
             continue
-        description = get("description")
+        description = " · ".join(x for x in (get("label"), get("description")) if x)
         out.transactions.append(
             ParsedTransaction(
                 booking_date=booked,
@@ -299,14 +317,38 @@ _LINE = re.compile(
     r"^\s*(?P<d1>\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?)\s+"
     r"(?:(?P<d2>\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?)\s+)?"
     r"(?P<desc>.*?\S)\s+"
-    r"(?P<amount>[-+]?\d{1,3}(?:[ .' ]?\d{3})*[.,]\d{2})\s*(?P<sign>CR|DB|-|\+)?\s*$",
+    # BIL prints "- 58,40" (sign apart) in older statements, "-58,40" in newer ones.
+    r"(?P<amount>[-+]?\s?\d{1,3}(?:[ .' ]?\d{3})*[.,]\d{2})\s*(?P<sign>CR|DB|-|\+)?\s*$",
     re.IGNORECASE,
+)
+# Not purchases: carried-over balances and totals printed like a dated line.
+_NOT_A_PURCHASE = re.compile(
+    r"^(report|solde pr[ée]c[ée]dent|previous balance|total (?:des|du|of|[àa])\b)", re.IGNORECASE
 )
 _TOTAL = re.compile(
     r"montant (?:total )?(?:à|a) (?:d[ée]biter|payer)|total (?:du |à |a )?(?:d[ée]bit|relev[ée])|"
     r"solde (?:à|a) payer|nouveau solde|amount due|new balance|total (?:à|a) payer",
     re.IGNORECASE,
 )
+# BIL / Worldline: "Le montant de 279,91 EUR sera débité en date du 02/10/2026 du compte
+# IBAN LU29 0024 ..." (or "sera crédité ... sur le compte" when refunds exceed purchases).
+_SETTLEMENT = re.compile(
+    r"montant de\s+(?P<amount>\d[\d .'\u00a0]*[.,]\d{2})\s*EUR\s+sera\s+"
+    r"(?P<way>d[ée]bit[ée]|cr[ée]dit[ée])\b"
+    r"(?:[^\n]*?IBAN\s+(?P<iban>[A-Z]{2}\d{2}[A-Z0-9 ]{11,40}))?",
+    re.IGNORECASE,
+)
+# One monthly statement; a file downloaded for several months repeats it.
+_STATEMENT_START = re.compile(
+    r"relev[ée] global de carte(?:\(s\)|s)? au (\d{1,2}/\d{1,2}/\d{4})", re.IGNORECASE
+)
+# "Mouvements de la carte BIL VISA Business N° 4940 3627 0483 4810": only the last 4 are kept.
+_CARD_SECTION = re.compile(
+    r"\b(?:carte|card)\b[^\n]*?\bN[°o]\.?\s*(?:\d{4}[ ]?){3}(\d{4})\b", re.IGNORECASE
+)
+# "STRIKINGLY 60,77 USD" then "(0,920026)" then "- 55,91": the EUR amount comes later.
+_FOREIGN_END = re.compile(r"\d[.,]\d{2}\s+[A-Z]{3}\s*$")
+_AMOUNT_ONLY = re.compile(r"^\s*(?:\([\d.,]+\)\s*)?[-+]?\s?\d{1,3}(?:[ .' ]?\d{3})*[.,]\d{2}\s*$")
 # An amount, not a date: "05.12.2026" is not 5.12.
 _MONEY = re.compile(r"(?<![\d./])\d{1,3}(?:[ .'\u00a0]?\d{3})*[.,]\d{2}(?![\d./])")
 _PERIOD_DATE = re.compile(r"\b(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b")
@@ -315,16 +357,66 @@ _PERIOD_DATE = re.compile(r"\b(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b")
 def looks_like_card_statement(text: str) -> bool:
     if not (_STATEMENT_WORDS.search(text) and _CARD_WORDS.search(text)):
         return False
-    return sum(1 for ln in text.splitlines() if _LINE.match(ln)) >= 2
+    return sum(1 for ln in _joined_lines(text) if _LINE.match(ln)) >= 2
 
 
-def parse_card_statement(text: str) -> ParsedStatement:
+def parse_card_statements(text: str) -> list[ParsedStatement]:
+    """Every monthly statement in the text: issuers let you download several months as one
+    PDF, and each month is debited from the bank on its own."""
+    starts = [m.start() for m in _STATEMENT_START.finditer(text)]
+    if len(starts) <= 1:
+        return [parse_card_statement(text)]
+    negative = _purchases_negative(text)  # one convention for the whole file
+    out = []
+    for a, b in zip(starts, [*starts[1:], len(text)], strict=True):
+        try:
+            out.append(parse_card_statement(text[a:b], negative))
+        except StatementError:
+            continue  # a month without movements
+    if not out:
+        raise StatementError("Aucun mouvement reconnu dans ce relevé de carte")
+    return out
+
+
+def _joined_lines(text: str) -> list[str]:
+    """Lines, with a foreign-currency purchase joined to its EUR amount further down."""
+    lines = text.splitlines()
+    out, i = [], 0
+    while i < len(lines):
+        ln = lines[i]
+        if _FOREIGN_END.search(ln) and re.match(r"^\s*\d{1,2}[./-]\d{1,2}", ln):
+            for j in range(i + 1, min(i + 4, len(lines))):
+                if _AMOUNT_ONLY.match(lines[j]):
+                    ln = " ".join([ln, *(x.strip() for x in lines[i + 1 : j + 1])])
+                    i = j
+                    break
+        out.append(ln)
+        i += 1
+    return out
+
+
+def _purchases_negative(text: str) -> bool:
+    """Most issuers list purchases as positive amounts and mark credits; BIL prints
+    purchases negative and credits with "+", as the bank does."""
+    signs = [m.group("amount").lstrip()[:1] for ln in _joined_lines(text) if (m := _LINE.match(ln))]
+    return "+" in signs or signs.count("-") > len(signs) / 2
+
+
+def parse_card_statement(text: str, purchases_negative: bool | None = None) -> ParsedStatement:
     out = ParsedStatement("card_pdf")
-    out.last4 = card_in(text)
+    sections = _CARD_SECTION.findall(text)
+    # A statement that spans a card renewal lists both; the bank debit names the new one.
+    out.last4 = sections[-1] if sections else card_in(text)
+    if m := _STATEMENT_START.search(text):
+        out.period_end = parse_date(m.group(1))
     dates = [d for d in (parse_date(m) for m in _PERIOD_DATE.findall(text)) if d]
     year = max(dates).year if dates else date.today().year
     latest = max(dates) if dates else None
-    for ln in text.splitlines():
+    rows: list[tuple[date, Decimal, str, str | None, str | None]] = []
+    card = sections[0] if sections else None
+    for ln in _joined_lines(text):
+        if sec := _CARD_SECTION.search(ln):
+            card = sec.group(1)
         m = _LINE.match(ln)
         if not m:
             continue
@@ -339,22 +431,33 @@ def parse_card_statement(text: str) -> ParsedStatement:
             if latest and booked > latest:  # December purchases on a January statement
                 booked = booked.replace(year=year - 1)
         amount = parse_amount(m.group("amount"))
-        if amount is None:
-            continue
-        sign = (m.group("sign") or "").upper()
-        # Card statements list purchases as positive amounts; credits are marked.
-        credit = sign in ("CR", "+") or amount < 0
-        amount = abs(amount) if credit else -abs(amount)
         desc = m.group("desc").strip()
-        if re.search(r"report|solde pr[ée]c[ée]dent|previous balance|total", desc, re.IGNORECASE):
+        if amount is None or _NOT_A_PURCHASE.search(desc):
             continue
+        rows.append((booked, amount, desc, (m.group("sign") or "").upper() or None, card))
+    if purchases_negative is None:
+        purchases_negative = _purchases_negative(text)
+    for booked, amount, desc, sign, card in rows:
+        if purchases_negative and sign is None:
+            signed = amount
+        else:
+            credit = sign in ("CR", "+") or amount < 0
+            signed = abs(amount) if credit else -abs(amount)
         out.transactions.append(
-            ParsedTransaction(booking_date=booked, amount=amount, description=desc[:1000])
+            ParsedTransaction(
+                booking_date=booked, amount=signed, description=desc[:1000], card_last4=card
+            )
         )
-    for ln in text.splitlines():
-        if _TOTAL.search(ln) and (money := _MONEY.findall(ln)):
-            out.total = parse_amount(money[-1])
-            break
+    if m := _SETTLEMENT.search(text):
+        amount = parse_amount(m.group("amount"))
+        if amount is not None:
+            out.total = amount if m.group("way").lower().startswith("d") else -amount
+        out.iban = _iban_in(m.group("iban") or "")
+    if out.total is None:
+        for ln in text.splitlines():
+            if _TOTAL.search(ln) and (money := _MONEY.findall(ln)):
+                out.total = parse_amount(money[-1])
+                break
     if out.total is None and out.transactions:
         out.total = -sum((tx.amount for tx in out.transactions), Decimal(0))
     if not out.transactions:

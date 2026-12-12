@@ -34,6 +34,19 @@ log = logging.getLogger("justif.processing")
 Box = tuple[float, float, float, float]
 
 
+def original_keys(doc: Document) -> list[str]:
+    """Stored originals, in page order: the first photo, then the extra ones (verso...)."""
+    keys = [doc.original_key] if doc.original_key else []
+    return keys + list(doc.extra_original_keys or [])
+
+
+def original_key_of(doc: Document, index: int) -> str:
+    """The original that page `index` was rendered from (one photo per page)."""
+    keys = original_keys(doc)
+    assert keys, "document without original"
+    return keys[index] if index < len(keys) else keys[0]
+
+
 def page_keys(doc: Document, index: int) -> dict[str, str]:
     prefix = f"org/{doc.organization_id}/{doc.id}/page-{index}"
     return {
@@ -77,7 +90,9 @@ def _unstack(box: tuple[float, float, float, float], n: int) -> tuple[int, Box]:
     return p, (x0, y0 * n - p, x1, min(y1 * n - p, 1.0))
 
 
-def process(db: Session, document_id: uuid.UUID) -> None:
+def process(db: Session, document_id: uuid.UUID, keep_edits: bool = False) -> None:
+    """Read every original of the document. `keep_edits` (a page was added after the
+    values were checked by a person) keeps the values edited by hand."""
     from justif_api.pipeline.clean import Cleaned, clean
     from justif_api.pipeline.extract import Context, extract
     from justif_api.pipeline.images import UnsupportedFile, jpeg, load_pages
@@ -91,16 +106,19 @@ def process(db: Session, document_id: uuid.UUID) -> None:
     doc.error = None
     db.commit()
 
-    data = storage.get_object(doc.original_key)
-    if doc.content_type == "application/pdf" and _became_statement(db, doc, data):
+    datas = [storage.get_object(key) for key in original_keys(doc)]
+    if doc.content_type == "application/pdf" and _became_statement(db, doc, datas[0]):
         return
     try:
-        source = load_pages(data)
+        sources = [load_pages(data) for data in datas]
     except UnsupportedFile as exc:
         doc.status = DocumentStatus.FAILED
         doc.error = str(exc)
         db.commit()
         return
+    # One entry per page: (kind, image). Each photo is one page.
+    frames = [(src.kind, image) for src in sources for image in src.images]
+    truncated = any(src.truncated for src in sources)
 
     # OCR reads the original pixels (that is what extraction is tuned on). Photos also
     # get a cleaned copy for people (archive, review screen, exports); PDF pages are
@@ -108,10 +126,10 @@ def process(db: Session, document_id: uuid.UUID) -> None:
     pages: list[Page] = []
     page_lines = []
     cleaned_pages: list[Cleaned | None] = []
-    for index, image in enumerate(source.images):
+    for index, (kind, image) in enumerate(frames):
         lines = run_ocr(image)
         cleaned = None
-        if source.kind == "photo":
+        if kind == "photo":
             try:
                 cleaned = clean(image, lines)
             except Exception:
@@ -134,9 +152,7 @@ def process(db: Session, document_id: uuid.UUID) -> None:
                 height=shown.height,
                 ocr_engine=ENGINE_NAME,
                 ocr=[ln.to_json() for ln in lines],
-                clean_method=cleaned.method
-                if cleaned
-                else ("pdf" if source.kind == "pdf" else "none"),
+                clean_method=cleaned.method if cleaned else ("pdf" if kind == "pdf" else "none"),
                 transform=cleaned.transform.tolist() if cleaned else None,
                 crop=_crop_of(cleaned, image.size),
                 items=_items(lines, _mapper(cleaned, image.size)),
@@ -155,7 +171,7 @@ def process(db: Session, document_id: uuid.UUID) -> None:
         cleaned = cleaned_pages[p]
         if cleaned is None:
             return p, list(local)
-        mapped = cleaned.map_box(local, source.images[p].size)
+        mapped = cleaned.map_box(local, frames[p][1].size)
         return p, list(mapped) if mapped else None
 
     org = db.get(Organization, doc.organization_id)
@@ -165,6 +181,9 @@ def process(db: Session, document_id: uuid.UUID) -> None:
     result = extract(_stack(page_lines), ctx)
 
     # Reprocessing replaces the pipeline output (corrections stay in `correction`).
+    edited: dict[str, str | None] = {}
+    if keep_edits:
+        edited = {f.name: f.value for f in doc.fields if f.value != f.extracted_value}
     for table in (Page, ExtractedField, VatLine):
         db.execute(delete(table).where(table.document_id == doc.id))
     db.add_all(pages)
@@ -174,7 +193,7 @@ def process(db: Session, document_id: uuid.UUID) -> None:
             ExtractedField(
                 document_id=doc.id,
                 name=name,
-                value=f.value,
+                value=edited.get(name, f.value),
                 extracted_value=f.value,
                 confidence=round(f.confidence, 3),
                 method=f.method,
@@ -198,7 +217,7 @@ def process(db: Session, document_id: uuid.UUID) -> None:
         )
     doc.status = DocumentStatus.NEEDS_REVIEW
     doc.processed_at = datetime.now(UTC)
-    if source.truncated:
+    if truncated:
         doc.error = f"Seules les {n} premières pages ont été lues."
     db.commit()
     log.info("document %s processed: %d page(s)", doc.id, n)
@@ -217,7 +236,7 @@ def rebuild_images(db: Session, doc: Document) -> bool:
     page = next((p for p in doc.pages if p.index == 0), None)
     if page is None or doc.original_key is None:
         return False
-    image = open_image(storage.get_object(doc.original_key))
+    image = open_image(storage.get_object(original_key_of(doc, 0)))
     lines = [OcrLine.from_json(d) for d in page.ocr]
     previous = page.transform
     cleaned = clean(image, lines)
@@ -310,7 +329,7 @@ def recrop(db: Session, doc: Document, index: int, quad: list[list[float]] | Non
     page = next((p for p in doc.pages if p.index == index), None)
     if page is None or doc.original_key is None:
         raise ValueError("page not found")
-    image = open_image(storage.get_object(doc.original_key))
+    image = open_image(storage.get_object(original_key_of(doc, index)))
     if quad is None:
         cleaned = clean(image, [OcrLine.from_json(d) for d in page.ocr])
     else:

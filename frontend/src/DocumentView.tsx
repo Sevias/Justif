@@ -14,6 +14,7 @@ import {
   pdfUrl,
 } from './api.ts'
 import ConfidencePill from './Confidence.tsx'
+import ConfirmDialog from './ConfirmDialog.tsx'
 import CropEditor from './CropEditor.tsx'
 import { ItemMarks, SplitSection } from './ProSplit.tsx'
 import { defaultRate, initialSplit, toPatch } from './splitState.ts'
@@ -287,6 +288,7 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
     mutationFn: () => api.reprocess(doc.id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['document', doc.id] }),
   })
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const remove = useMutation({
     mutationFn: () => api.remove(doc.id),
     onSuccess: () => {
@@ -301,6 +303,7 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
       if (e.ctrlKey || e.metaKey || e.altKey || t?.closest('input, select, textarea, [contenteditable]')) return
+      if (document.querySelector('[role="alertdialog"]')) return
       const target = e.key === 'j' ? queue.next : e.key === 'k' ? queue.prev : null
       if (target) openDocument(target)
     }
@@ -337,6 +340,7 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
     .join(' · ')
 
   return (
+    <>
     <form
       className="review"
       onSubmit={(e) => {
@@ -569,16 +573,6 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
       </div>
 
       <div className="review-bar">
-        <button
-          type="button"
-          className="link danger"
-          disabled={remove.isPending}
-          onClick={() => {
-            if (window.confirm('Supprimer ce justificatif ? L’original sera effacé.')) remove.mutate()
-          }}
-        >
-          Supprimer
-        </button>
         <button type="button" className="link" disabled={reprocess.isPending} onClick={() => reprocess.mutate()}>
           Relire
         </button>
@@ -593,11 +587,35 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
         <button type="button" className="secondary" disabled={!dirty || save.isPending} onClick={() => save.mutate(false)}>
           Enregistrer
         </button>
+        <button type="button" className="link danger" disabled={remove.isPending} onClick={() => setConfirmDelete(true)}>
+          Supprimer
+        </button>
         <button type="submit" disabled={save.isPending}>
           {queue.next ? 'Valider et suivant →' : 'Valider'}
         </button>
       </div>
+      {remove.error && (
+        <p className="error" role="alert">
+          {remove.error.message}
+        </p>
+      )}
     </form>
+    {confirmDelete && (
+      <ConfirmDialog
+        title="Supprimer ce justificatif ?"
+        confirmLabel="Supprimer définitivement"
+        danger
+        pending={remove.isPending}
+        onCancel={() => setConfirmDelete(false)}
+        onConfirm={() => {
+          setConfirmDelete(false)
+          remove.mutate()
+        }}
+      >
+        <p>Le fichier original et toutes ses données seront effacés. Cette action est irréversible.</p>
+      </ConfirmDialog>
+    )}
+    </>
   )
 }
 

@@ -7,7 +7,14 @@ from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import select, text
 
 from justif_api.db import get_sessionmaker
-from justif_api.models import Correction, Document, DocumentStatus, Organization, Supplier
+from justif_api.models import (
+    Correction,
+    Document,
+    DocumentStatus,
+    ExtractedField,
+    Organization,
+    Supplier,
+)
 from tests.conftest import PASSWORD
 
 
@@ -288,3 +295,56 @@ def test_manual_crop_and_rotation(logged_in: TestClient) -> None:
     tiny = [[0.5, 0.5], [0.51, 0.5], [0.51, 0.51], [0.5, 0.51]]
     res = logged_in.put(f"/api/documents/{doc_id}/pages/0/crop", json={"quad": tiny})
     assert res.status_code == 422
+
+
+def test_verso_is_a_second_page_and_keeps_hand_edits(logged_in: TestClient) -> None:
+    pytest.importorskip("rapidocr")
+    from justif_api.processing import process
+
+    [result] = upload(logged_in, receipt_jpeg("recto"))
+    doc_id = result["id"]
+    with get_sessionmaker()() as db:
+        process(db, uuid.UUID(str(doc_id)))
+        total = db.scalars(
+            select(ExtractedField).where(
+                ExtractedField.document_id == uuid.UUID(str(doc_id)),
+                ExtractedField.name == "total",
+            )
+        ).one()
+        total.value = "10.50"  # corrected by hand, not what the photo says
+        db.commit()
+
+    verso = logged_in.post(
+        f"/api/documents/{doc_id}/pages",
+        files={"file": ("verso.jpg", receipt_jpeg("verso"), "image/jpeg")},
+    )
+    assert verso.status_code == 202, verso.text
+    with get_sessionmaker()() as db:
+        doc = db.get(Document, uuid.UUID(str(doc_id)))
+        assert doc is not None and len(doc.extra_original_keys) == 1
+        assert doc.status == DocumentStatus.UPLOADED
+        process(db, uuid.UUID(str(doc_id)), keep_edits=True)
+
+    detail = logged_in.get(f"/api/documents/{doc_id}").json()
+    assert [p["index"] for p in detail["pages"]] == [0, 1]
+    assert detail["fields"]["total"]["value"] == "10.50"
+    for index in (0, 1):
+        assert logged_in.get(f"/api/documents/{doc_id}/pages/{index}/display").status_code == 200
+
+
+def test_verso_refused_for_pdf_and_non_photos(logged_in: TestClient) -> None:
+    pdf = b"%PDF-1.4\n%test\n"
+    [result] = upload(logged_in, receipt_jpeg("pdf-test"))
+    with get_sessionmaker()() as db:
+        db.get(Document, uuid.UUID(result["id"])).status = DocumentStatus.NEEDS_REVIEW  # type: ignore[union-attr]
+        db.commit()
+    res = logged_in.post(
+        f"/api/documents/{result['id']}/pages",
+        files={"file": ("x.pdf", pdf, "application/pdf")},
+    )
+    assert res.status_code == 415
+    res = logged_in.post(
+        f"/api/documents/{uuid.uuid4()}/pages",
+        files={"file": ("verso.jpg", receipt_jpeg(), "image/jpeg")},
+    )
+    assert res.status_code == 404

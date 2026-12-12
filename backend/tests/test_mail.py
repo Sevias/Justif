@@ -11,8 +11,9 @@ from sqlalchemy import select
 from justif_api import mail
 from justif_api.config import Settings
 from justif_api.db import get_sessionmaker
-from justif_api.models import Document, MailMessage
+from justif_api.models import Document, MailMessage, MailSender, Membership, Statement, User
 from tests.conftest import PASSWORD
+from tests.test_upload import logged_in  # noqa: F401 (fixture)
 
 
 @pytest.fixture(autouse=True)
@@ -66,11 +67,12 @@ def message(
     auth: str | None = AUTH_OK,
     attach: list[tuple[str, bytes, str, str]] | None = None,
     message_id: str | None = None,
+    subject: str = "Fwd: Votre facture",
 ) -> bytes:
     msg = EmailMessage()
     msg["From"] = f"Owner <{sender}>"
     msg["To"] = "justif@example.net"
-    msg["Subject"] = "Fwd: Votre facture"
+    msg["Subject"] = subject
     msg["Message-ID"] = message_id or f"<{uuid.uuid4()}@example.com>"
     if auth:
         msg["Authentication-Results"] = auth
@@ -110,6 +112,27 @@ def test_forwarded_pdf_and_photo_become_documents(owner: str) -> None:
     assert len(documents()) == 2
 
 
+def test_reconciliation_subject_sends_pdfs_to_statements(owner: str) -> None:
+    assert mail.is_for_reconciliation("Relevé Visa novembre")
+    assert mail.is_for_reconciliation("TR: releves carte")
+    assert mail.is_for_reconciliation("Mouvements comptes")
+    assert not mail.is_for_reconciliation("Fwd: Votre facture")
+    assert not mail.is_for_reconciliation(None)
+
+    entry = handle(
+        message(
+            subject="Relevé Visa novembre",
+            attach=[("visa.pdf", pdf_bytes("VISA 4810"), "application", "pdf")],
+        )
+    )
+    assert (entry.status, entry.document_count) == ("accepted", 1)
+    assert entry.detail == "visa.pdf : relevé de carte importé"
+    assert documents() == []  # never shown as a receipt
+    with get_sessionmaker()() as db:
+        [st] = db.scalars(select(Statement))
+        assert (st.format, st.filename) == ("card_pdf", "visa.pdf")
+
+
 def test_unknown_sender_is_ignored(owner: str) -> None:
     entry = handle(
         message(sender="someone@example.com", attach=[("f.pdf", pdf_bytes(), "application", "pdf")])
@@ -129,21 +152,58 @@ def test_spoofed_sender_is_refused(owner: str) -> None:
     assert documents() == []
 
 
-def test_alias_maps_to_account(owner: str) -> None:
+def declare_sender(address: str, owner_email: str) -> None:
+    with get_sessionmaker()() as db:
+        user = db.scalars(select(User).where(User.email == owner_email)).one()
+        membership = db.scalars(select(Membership).where(Membership.user_id == user.id)).one()
+        db.add(
+            MailSender(organization_id=membership.organization_id, user_id=user.id, address=address)
+        )
+        db.commit()
+
+
+def test_declared_sender_maps_to_account(owner: str) -> None:
     auth = "mx.example; dkim=pass header.d=gmail.com; dmarc=pass header.from=gmail.com"
     raw = message(
         sender="perso@gmail.com", auth=auth, attach=[("f.pdf", pdf_bytes(), "application", "pdf")]
     )
     assert handle(raw).status == "unknown_sender"
+    declare_sender("perso@gmail.com", owner)
     entry = handle(
         message(
             sender="perso@gmail.com",
             auth=auth,
             attach=[("f.pdf", pdf_bytes(), "application", "pdf")],
         ),
-        mail_sender_aliases="perso@gmail.com=owner@example.com",
     )
     assert entry.status == "accepted"
+
+
+def test_sender_list_is_managed_by_owner(logged_in: TestClient, owner: str) -> None:  # noqa: F811
+    assert logged_in.post("/api/mail/senders", json={"address": "bad"}).status_code == 400
+    added = logged_in.post("/api/mail/senders", json={"address": " Perso@Gmail.com "})
+    assert added.status_code == 201, added.text
+    assert added.json()["address"] == "perso@gmail.com"
+    assert added.json()["account_email"] == owner
+    dup = logged_in.post("/api/mail/senders", json={"address": "perso@gmail.com"})
+    assert dup.status_code == 409
+    assert [s["address"] for s in logged_in.get("/api/mail/senders").json()] == ["perso@gmail.com"]
+    assert "perso@gmail.com" in logged_in.get("/api/mail/info").json()["senders"]
+
+    sender_id = added.json()["id"]
+    assert logged_in.delete(f"/api/mail/senders/{sender_id}").status_code == 204
+    assert logged_in.get("/api/mail/senders").json() == []
+    assert logged_in.delete(f"/api/mail/senders/{sender_id}").status_code == 404
+
+
+def test_members_can_read_but_not_change_senders(logged_in: TestClient, owner: str) -> None:  # noqa: F811
+    with get_sessionmaker()() as db:
+        user = db.scalars(select(User).where(User.email == owner)).one()
+        membership = db.scalars(select(Membership).where(Membership.user_id == user.id)).one()
+        membership.role = "member"  # type: ignore[assignment]
+        db.commit()
+    assert logged_in.get("/api/mail/senders").status_code == 200
+    assert logged_in.post("/api/mail/senders", json={"address": "a@b.lu"}).status_code == 403
 
 
 def test_signature_logos_are_not_documents(owner: str) -> None:
@@ -157,6 +217,7 @@ class FakeImap:
     def __init__(self, host: str, port: int, timeout: int) -> None:
         self.capabilities = ("IMAP4REV1", "MOVE")
         self.moved: list[bytes] = []
+        self.searches: list[object] = []
         self.messages = {b"7": message(attach=[("f.pdf", pdf_bytes(), "application", "pdf")])}
         FakeImap.instances.append(self)
 
@@ -169,6 +230,7 @@ class FakeImap:
 
     def uid(self, command: str, *args: object) -> tuple[str, list[object]]:
         if command == "SEARCH":
+            self.searches.append(args[0])
             return "OK", [b" ".join(self.messages)]
         if command == "FETCH":
             uid = args[0]
@@ -189,6 +251,8 @@ def test_poll_reads_and_moves_new_messages(owner: str, monkeypatch: pytest.Monke
     with get_sessionmaker()() as db:
         assert mail.poll(db, settings()) == 1
     assert FakeImap.instances[-1].moved == [b"7"]
+    # Messages already opened in webmail are still picked up.
+    assert FakeImap.instances[-1].searches == ["ALL"]
     assert len(documents()) == 1
 
 

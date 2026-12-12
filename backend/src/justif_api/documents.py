@@ -18,6 +18,7 @@ from justif_api.ingest import (
     RejectedFile,
     defer_processing,
     ingest_any,
+    sniff_content_type,
 )
 from justif_api.models import (
     Correction,
@@ -108,6 +109,8 @@ class DocumentOut(BaseModel):
     reimbursed: bool = False  # expense report paid back by the company
     has_thumbnail: bool = False
     image_version: int = 0
+    # Other documents with the same date and total: probably the same receipt twice.
+    same_as: list[str] = Field(default_factory=list)
 
 
 class DocumentDetail(DocumentOut):
@@ -147,7 +150,7 @@ class Options(BaseModel):
     categories: list[Option]
 
 
-def _summary(doc: Document) -> DocumentOut:
+def _summary(doc: Document, same_as: list[str] | None = None) -> DocumentOut:
     f = {x.name: x for x in doc.fields}
     split = amounts(doc)
     confirmed = [ln.transaction for ln in doc.bank_links if ln.status == "confirmed"]
@@ -181,7 +184,23 @@ def _summary(doc: Document) -> DocumentOut:
         paid_on=paid_on,
         reimbursed=reimbursed,
         owed_by_me=split["owed_by_me"],
+        same_as=same_as or [],
     )
+
+
+def _duplicates(docs: list[Document]) -> dict[str, list[str]]:
+    """Documents sharing their date and total with another one of the list."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for d in docs:
+        f = {x.name: x.value for x in d.fields}
+        if f.get("date") and f.get("total"):
+            groups.setdefault((f["date"] or "", f["total"] or ""), []).append(str(d.id))
+    same: dict[str, list[str]] = {}
+    for ids in groups.values():
+        if len(ids) > 1:
+            for i in ids:
+                same[i] = [j for j in ids if j != i]
+    return same
 
 
 def _detail(doc: Document) -> DocumentDetail:
@@ -265,7 +284,9 @@ def list_documents(current: Authenticated, db: DbSession) -> list[DocumentOut]:
         .order_by(Document.created_at.desc())
         .limit(2000)  # filtered in the browser; paginate when an organization outgrows this
     )
-    return [_summary(d) for d in rows]
+    docs = list(rows)
+    same = _duplicates(docs)
+    return [_summary(d, same.get(str(d.id))) for d in docs]
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -560,6 +581,44 @@ def crop_page(
         quad=[list(p) for p in body.quad] if body.quad else None,
         status=str(previous),
     )
+
+
+MAX_EXTRA_PHOTOS = 4  # a receipt with its verso and a few more pages
+
+
+@router.post("/{document_id}/pages", status_code=status.HTTP_202_ACCEPTED)
+def add_page(
+    document_id: uuid.UUID,
+    current: Authenticated,
+    db: DbSession,
+    file: Annotated[UploadFile, File(description="La face suivante, en photo")],
+) -> None:
+    """Add a photo to a document: the verso of a receipt, or its next page. Values
+    edited by hand are kept when the pages are read again."""
+    from justif_api.worker import process_document
+
+    doc = _get_doc(db, current, document_id)
+    if not (doc.content_type or "").startswith("image/"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Seules les photos reçoivent une face")
+    if doc.status in (DocumentStatus.UPLOADED, DocumentStatus.PROCESSING):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Traitement en cours, réessaie dans un instant"
+        )
+    extra = list(doc.extra_original_keys or [])
+    if len(extra) >= MAX_EXTRA_PHOTOS:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Trop de photos pour ce justificatif")
+    data = file.file.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Photo trop lourde")
+    content_type = sniff_content_type(data[:16])
+    if content_type is None or content_type == "application/pdf":
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Photo attendue")
+    key = f"org/{doc.organization_id}/{doc.id}/original-{len(extra) + 1}"
+    storage.put_object(key, data, content_type)
+    doc.extra_original_keys = [*extra, key]
+    doc.status = DocumentStatus.UPLOADED
+    db.commit()
+    process_document.defer(document_id=str(doc.id), keep_edits=True)
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

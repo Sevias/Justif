@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from justif_api import auth, documents, mail, storage, worker
 from justif_api.bank import api as bank
+from justif_api.bank import reconciliation
 from justif_api.db import get_engine
 
 log = logging.getLogger("justif")
@@ -35,6 +36,7 @@ api.include_router(auth.router)
 api.include_router(documents.router)
 api.include_router(mail.router)
 api.include_router(bank.router)
+api.include_router(reconciliation.router)
 
 
 @api.get("/health")

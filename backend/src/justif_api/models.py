@@ -130,6 +130,8 @@ class Document(Base):
     # Bank movements paired with this document (payment, or reimbursement to the person).
     bank_links: Mapped[list["TransactionLink"]] = relationship(viewonly=True)
     original_key: Mapped[str | None] = mapped_column(String(300))
+    # Other photos of the same document (verso, next page), after `original_key`, in order.
+    extra_original_keys: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
     content_type: Mapped[str | None] = mapped_column(String(100))
     size_bytes: Mapped[int | None] = mapped_column(Integer)
     error: Mapped[str | None] = mapped_column(Text)
@@ -285,6 +287,21 @@ class MailMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class MailSender(Base):
+    """An address whose forwarded documents are accepted, filed under the account `user_id`."""
+
+    __tablename__ = "mail_sender"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organization.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("user_account.id", ondelete="CASCADE"))
+    address: Mapped[str] = mapped_column(String(320), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    user: Mapped["User"] = relationship()
+
+
 # --------------------------------------------------------------------- banking
 
 
@@ -372,6 +389,8 @@ class BankTransaction(Base):
     # payment (to a supplier) | card_settlement (monthly card debit) | reimbursement
     # (expense reports paid back to the person) | income | other
     kind: Mapped[str] = mapped_column(String(20), default="payment")
+    # Why it is accepted without a receipt (ignored movements): reused across months.
+    label: Mapped[str | None] = mapped_column(String(200))
     # Matched, nothing to match (bank fees...), or still open.
     status: Mapped[str] = mapped_column(String(20), default="open")  # open|matched|ignored
     settles_statement_id: Mapped[uuid.UUID | None] = mapped_column(

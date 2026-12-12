@@ -6,15 +6,38 @@ import { type Filters, filtersToQuery, parseFilters } from './filters.ts'
  * whose filters live in the query part ("#/?type=receipt&month=2026-11&view=cards")
  * so a view can be bookmarked, reloaded, and found again after opening a document.
  */
-export type Route = { name: 'inbox'; filters: Filters } | { name: 'document'; id: string } | { name: 'bank' } | { name: 'profile' }
+export type Route =
+  | { name: 'inbox'; filters: Filters }
+  | { name: 'document'; id: string }
+  | { name: 'bank' }
+  | { name: 'reconciliation'; from: string | null; to: string | null; month: string | null }
+  | { name: 'profile' }
 
 function parse(hash: string): Route {
   const m = /^#\/doc\/([\w-]+)$/.exec(hash)
   if (m) return { name: 'document', id: m[1] }
   if (hash.startsWith('#/banque')) return { name: 'bank' }
+  if (hash.startsWith('#/reconciliation')) return parseReconciliation(hash)
   if (hash.startsWith('#/profil')) return { name: 'profile' }
   const q = hash.indexOf('?')
   return { name: 'inbox', filters: parseFilters(q >= 0 ? hash.slice(q + 1) : '') }
+}
+
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/
+
+/** "#/reconciliation?du=2025-09&au=2026-08&mois=2025-10" (also the older "#/reconciliation/2025-10"). */
+function parseReconciliation(hash: string): Route {
+  const q = new URLSearchParams(hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : '')
+  const valid = (v: string | null) => (v && MONTH.test(v) ? v : null)
+  const legacy = /^#\/reconciliation\/(\d{4}-\d{2})/.exec(hash)?.[1] ?? null
+  return { name: 'reconciliation', from: valid(q.get('du')), to: valid(q.get('au')), month: valid(q.get('mois')) ?? valid(legacy) }
+}
+
+/** Show a period and a month of the reconciliation (replaces the entry: no history per click). */
+export function setReconciliation(from: string, to: string, month: string | null) {
+  const q = new URLSearchParams({ du: from, au: to })
+  if (month) q.set('mois', month)
+  window.location.replace(`#/reconciliation?${q.toString()}`)
 }
 
 let lastInboxHash = ''
@@ -37,7 +60,7 @@ export function useRoute(): Route {
 
 export function openDocument(id: string) {
   const h = window.location.hash
-  if (!/^#\/(doc\/|banque|profil)/.test(h)) lastInboxHash = h
+  if (!/^#\/(doc\/|banque|reconciliation|profil)/.test(h)) lastInboxHash = h
   window.location.hash = `#/doc/${id}`
 }
 

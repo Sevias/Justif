@@ -1,9 +1,12 @@
 """Pair bank and card movements with documents.
 
 Score of a movement / document pair (0..1):
-- the amount must be equal to the cent (the document total, what was paid);
-- date: the movement is booked on the receipt date or a few days later (card),
-  up to two months later for an invoice paid by transfer;
+- the amount must be equal to the cent (the document total, what was paid): the
+  main clue, a pair with the same amount is always at least suggested;
+- date: a card purchase is booked on the receipt date or a few days later;
+  a transfer or direct debit can be up to 20 days before the document date
+  (payment in advance) or up to two months after it, the closer the better;
+  a date outside these windows only keeps the pair as a suggestion;
 - the card's last four digits, when both sides show them;
 - the supplier name found in the movement text.
 A pair is confirmed automatically when it is clearly the best for both sides,
@@ -22,7 +25,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from itertools import combinations
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from justif_api.models import (
@@ -35,13 +38,46 @@ from justif_api.models import (
 )
 from justif_api.split import amounts
 
+AMOUNT = 0.6  # same amount to the cent: the main clue
+DATE_OK = 0.2  # date inside its window: with the amount, enough to confirm alone
+DATE_RANK = 0.05  # closer dates rank higher
 AUTO = 0.8  # confirm without asking from this score
-SUGGEST = 0.45
+SUGGEST = 0.45  # the amount alone is enough to suggest a pair
+PER_DOCUMENT = 3  # at most this many suggested movements for one document
 
 
-def _fold(s: str) -> str:
+def fold(s: str) -> str:
     s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]+", " ", s)
+
+
+# Payments that need no receipt: each group must appear in the movement text (folded),
+# and the label it gets is the one the accountant reads.
+NO_RECEIPT: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("frais bancaires",), "Frais bancaires"),
+    (("tenue de compte",), "Frais bancaires"),
+    (("commission bancaire",), "Frais bancaires"),
+    (("charge package",), "Frais bancaires"),  # monthly package fee of the bank
+    (("observatoire", "environ"), "Don Observatoire environnement"),  # environement too
+)
+
+
+def no_receipt_label(description: str) -> str | None:
+    text = fold(description)
+    for words, label in NO_RECEIPT:
+        if all(word in text for word in words):
+            return label
+    return None
+
+
+def _own_transfer(tx: BankTransaction, ibans: dict[uuid.UUID, str]) -> bool:
+    """A movement whose text names another account of the company: a transfer between them."""
+    text = re.sub(r"\s+", "", f"{tx.description} {tx.counterparty or ''}").upper()
+    return any(
+        iban.replace(" ", "").upper() in text
+        for acc_id, iban in ibans.items()
+        if acc_id != tx.account_id
+    )
 
 
 _STOP = {"sa", "sarl", "sas", "srl", "sprl", "gmbh", "ltd", "the", "de", "la", "le", "les", "du"}
@@ -50,8 +86,8 @@ _STOP = {"sa", "sarl", "sas", "srl", "sprl", "gmbh", "ltd", "the", "de", "la", "
 def _name_hit(name: str | None, text: str) -> bool:
     if not name:
         return False
-    words = [w for w in _fold(name).split() if len(w) >= 3 and w not in _STOP]
-    hay = f" {_fold(text)} "
+    words = [w for w in fold(name).split() if len(w) >= 3 and w not in _STOP]
+    hay = f" {fold(text)} "
     return any(f" {w} " in hay or (len(w) >= 5 and w in hay) for w in words)
 
 
@@ -60,27 +96,39 @@ def _field(doc: Document, name: str) -> str | None:
 
 
 def score(tx: BankTransaction, doc: Document) -> float:
+    """The amount decides whether a pair is a candidate; the dates and names only rank it.
+
+    A date inside its window makes the pair automatic (when it is the only one); a date
+    outside its window, or no date, keeps it a suggestion for a person."""
     total = _field(doc, "total")
     if total is None or Decimal(total) != -tx.amount:
         return 0.0
-    s = 0.45
+    s = AMOUNT
     d = _field(doc, "date")
+    card = _field(doc, "card")
+    # A card purchase is booked on its day. Anything else (transfer, direct debit,
+    # cheque...) can be paid before the document date or weeks after it.
+    card_purchase = card is not None or _field(doc, "doc_type") == "card_slip"
+    in_window = False
     if d:
         lag = (tx.booking_date - date.fromisoformat(d)).days
-        invoice = _field(doc, "doc_type") == "invoice"
         if 0 <= lag <= 3:
-            s += 0.3
-        elif -2 <= lag <= (60 if invoice else 10):
-            s += 0.3 * (1 - min(abs(lag), 60) / 60) if invoice else 0.15
-        else:
-            return 0.0  # same amount, but too far apart to be the same payment
-    card = _field(doc, "card")
+            in_window = True
+            s += DATE_OK + DATE_RANK * (1 - lag / 3)
+        elif not card_purchase and -20 <= lag <= 60:
+            in_window = True
+            s += DATE_OK + DATE_RANK * (1 - min(abs(lag), 60) / 60)
+        elif card_purchase and -2 <= lag <= 10:
+            in_window = True
+            s += DATE_OK
     if card and tx.card_last4:
         if card != tx.card_last4:
             return 0.0
         s += 0.15
     if _name_hit(_field(doc, "supplier_name"), f"{tx.description} {tx.counterparty or ''}"):
         s += 0.2
+    if not in_window:
+        s = min(s, AUTO - 0.01)  # same amount only: a person decides
     return min(s, 1.0)
 
 
@@ -102,6 +150,34 @@ def _candidates(db: Session, org: uuid.UUID) -> list[Document]:
 def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
     """(Re)match every open movement of the organization. Confirmed links are kept."""
     accounts = {a.id: a for a in db.scalars(select(Account).where(Account.organization_id == org))}
+    # A card debit whose statement was removed is to be matched again.
+    db.execute(
+        update(BankTransaction)
+        .where(
+            BankTransaction.organization_id == org,
+            BankTransaction.kind == "card_settlement",
+            BankTransaction.settles_statement_id.is_(None),
+        )
+        .values(kind="payment", status="open")
+    )
+    # Transfers to another company account, and payments that need no receipt (bank fees,
+    # a donation), are settled as they are: no receipt is expected for them.
+    ibans = {a.id: a.iban for a in accounts.values() if a.iban}
+    for tx in db.scalars(
+        select(BankTransaction)
+        .options(selectinload(BankTransaction.links))
+        .where(BankTransaction.organization_id == org, BankTransaction.status == "open")
+    ).all():
+        if _own_transfer(tx, ibans):
+            tx.status = "internal"
+        elif tx.kind == "payment" and tx.amount < 0 and (label := no_receipt_label(tx.description)):
+            tx.status = "ignored"
+            tx.label = tx.label or label
+        else:
+            continue
+        tx.links = [ln for ln in tx.links if ln.status == "confirmed"]
+    db.flush()
+
     open_txs = db.scalars(
         select(BankTransaction)
         .options(selectinload(BankTransaction.links))
@@ -124,11 +200,15 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
     ).all()
     for tx in open_txs:
         acc = accounts.get(tx.account_id)
-        if acc is None or acc.kind != "bank" or tx.amount >= 0:
+        # A debit, or a credit when the month's refunds exceeded the purchases.
+        if acc is None or acc.kind != "bank" or tx.amount == 0:
             continue
         for st in statements:
             card = accounts.get(st.account_id) if st.account_id else None
             if card is None or card.settles_to not in (None, acc.id) or st.total != -tx.amount:
+                continue
+            # "Monthly Visa payment 49403627****4810": the debit names its card.
+            if tx.card_last4 and card.last4 and tx.card_last4 != card.last4:
                 continue
             end = st.period_end or tx.booking_date
             if timedelta(0) <= tx.booking_date - end <= timedelta(days=45):
@@ -147,6 +227,15 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
             if sc >= SUGGEST:
                 pairs.append((sc, tx, doc))
     pairs.sort(key=lambda p: -p[0])
+    # A document with many same-amount movements (a 4 EUR fee...) gets its best few only.
+    per_doc: dict[uuid.UUID, int] = {}
+    best: list[tuple[float, BankTransaction, Document]] = []
+    for pair in pairs:
+        n = per_doc.get(pair[2].id, 0)
+        if n < PER_DOCUMENT:
+            per_doc[pair[2].id] = n + 1
+            best.append(pair)
+    pairs = best
     best_for_tx: dict[uuid.UUID, list[float]] = {}
     best_for_doc: dict[uuid.UUID, list[float]] = {}
     for sc, tx, doc in pairs:

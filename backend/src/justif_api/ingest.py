@@ -102,12 +102,17 @@ def ingest_any(
     source: str = "upload",
     source_detail: str | None = None,
     account_id: uuid.UUID | None = None,
+    statements_only: bool = False,
 ) -> "Ingested | IngestedStatement":
     """A document, or a bank statement (CAMT.053 XML, CSV). Card statement PDFs are
-    told apart by the worker, which reads their text."""
+    told apart by the worker, which reads their text; with `statements_only` (the sender
+    said so), a PDF is imported as a card statement without being read as a receipt."""
     from justif_api.bank.parsers import detect_format
 
-    is_media = sniff_content_type(data[:16]) is not None
+    content_type = sniff_content_type(data[:16])
+    if statements_only and content_type == "application/pdf" and len(data) <= MAX_BYTES:
+        return ingest_statement(db, organization_id, filename, data, "card_pdf", account_id)
+    is_media = content_type is not None
     if not is_media and len(data) <= MAX_BYTES and (fmt := detect_format(data)):
         return ingest_statement(db, organization_id, filename, data, fmt, account_id)
     return ingest_file(

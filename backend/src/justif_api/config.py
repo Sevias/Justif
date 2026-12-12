@@ -27,9 +27,6 @@ class Settings(BaseSettings):
     mail_address: str = ""
     # Read messages are moved there (created if missing); empty = only marked as read.
     mail_done_folder: str = "Justif"
-    # Extra sender addresses, each mapped to an existing account:
-    # "perso@gmail.com=moi@lalulu.lu,compta@lalulu.lu=moi@lalulu.lu".
-    mail_sender_aliases: str = ""
     # Require the receiving server's DKIM/DMARC verdict for the sender's domain.
     mail_require_auth: bool = True
 

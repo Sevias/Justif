@@ -1,6 +1,7 @@
 """Accounts, statements, movements and their pairing with documents."""
 
 import uuid
+from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -11,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from justif_api.auth import Authenticated, DbSession
-from justif_api.bank.matching import match_organization
+from justif_api.bank.matching import fold, match_organization
 from justif_api.ingest import MAX_BYTES, IngestedStatement, RejectedFile, ingest_any
 from justif_api.models import (
     Account,
@@ -22,7 +23,6 @@ from justif_api.models import (
 )
 
 router = APIRouter(prefix="/bank", tags=["bank"])
-
 
 # ------------------------------------------------------------------ accounts
 
@@ -244,6 +244,7 @@ class TransactionOut(BaseModel):
     card_last4: str | None
     kind: str
     status: str
+    label: str | None
     settles_statement_id: str | None
     links: list[LinkedDoc]
 
@@ -279,6 +280,7 @@ def _tx_out(tx: BankTransaction, docs: dict[uuid.UUID, Document]) -> Transaction
         card_last4=tx.card_last4,
         kind=tx.kind,
         status=tx.status,
+        label=tx.label,
         settles_statement_id=str(tx.settles_statement_id) if tx.settles_statement_id else None,
         links=links,
     )
@@ -376,6 +378,8 @@ def unlink_transaction(
 
 class IgnoreIn(BaseModel):
     ignored: bool
+    # Why no receipt is expected (bank fees, a donation...): reused for the next ones.
+    label: str | None = Field(default=None, max_length=200)
 
 
 @router.post("/transactions/{tx_id}/ignore")
@@ -387,11 +391,54 @@ def ignore_transaction(
     if body.ignored:
         tx.links = [ln for ln in tx.links if ln.status == "confirmed"]
         tx.status = "ignored"
+        if body.label is not None:  # without one, keep the label already there
+            tx.label = body.label.strip() or None
+    else:
+        tx.status = "matched" if any(ln.status == "confirmed" for ln in tx.links) else "open"
+        tx.label = None
+    db.commit()
+    db.refresh(tx)
+    return _tx_out(tx, _docs_for(db, [tx]))
+
+
+class InternalIn(BaseModel):
+    internal: bool
+
+
+@router.post("/transactions/{tx_id}/internal")
+def internal_transaction(
+    tx_id: uuid.UUID, body: InternalIn, current: Authenticated, db: DbSession
+) -> TransactionOut:
+    """A transfer between the company's own accounts (cash box included): no receipt, no label."""
+    tx = _get_tx(db, current, tx_id)
+    if body.internal:
+        tx.links = [ln for ln in tx.links if ln.status == "confirmed"]
+        tx.status = "internal"
     else:
         tx.status = "matched" if any(ln.status == "confirmed" for ln in tx.links) else "open"
     db.commit()
     db.refresh(tx)
     return _tx_out(tx, _docs_for(db, [tx]))
+
+
+@router.get("/labels")
+def reuse_labels(current: Authenticated, db: DbSession) -> list[str]:
+    """Labels already given to movements accepted without a receipt, most used first.
+
+    Spellings that differ only by case or accents count as one: the most used one is kept.
+    """
+    counts: Counter[str] = Counter()
+    spellings: dict[str, Counter[str]] = defaultdict(Counter)
+    for label in db.scalars(
+        select(BankTransaction.label).where(
+            BankTransaction.organization_id == current.organization.id,
+            BankTransaction.label.is_not(None),
+        )
+    ):
+        key = fold(label).strip()
+        counts[key] += 1
+        spellings[key][label] += 1
+    return [spellings[k].most_common(1)[0][0] for k, _ in counts.most_common()]
 
 
 @router.post("/match")
