@@ -103,3 +103,105 @@ def test_same_amount_inside_the_window_is_automatic_candidate() -> None:
     )
     # Same amount long after, and a matching name: a person decides.
     assert score(_tx("2025-07-25"), _doc("invoice", "2026-10-01")) < AUTO
+
+
+# ------------------------------------------------ same day / near dates (second pass)
+
+import uuid  # noqa: E402
+
+from justif_api.bank.matching import AUTO, SUGGEST, _pair_identical, _pair_nearby  # noqa: E402
+
+
+def _movement(booked: str, amount: str = "-4.00") -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        status="open",
+        links=[],
+        booking_date=date.fromisoformat(booked),
+        amount=Decimal(amount),
+        description="Indigo Neo PUTEAUX",
+        counterparty=None,
+        card_last4="4810",
+    )
+
+
+def _receipt(doc_date: str, total: str = "4.00", number: str = "") -> SimpleNamespace:
+    fields = {"total": total, "date": doc_date, "doc_type": "invoice", "card": "4810"}
+    if number:
+        fields["doc_number"] = number
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        fields=[SimpleNamespace(name=k, value=v) for k, v in fields.items()],
+    )
+
+
+def _pairs(txs, docs):
+    out = []
+    for tx in txs:
+        for doc in docs:
+            sc = score(tx, doc)
+            if sc >= SUGGEST:
+                out.append((sc, tx, doc))
+    return sorted(out, key=lambda p: -p[0])
+
+
+def _confirmed(tx) -> list:
+    return [ln for ln in tx.links if ln.status == "confirmed"]
+
+
+def test_same_day_same_amount_pairs_one_by_one() -> None:
+    txs = [_movement("2026-11-27"), _movement("2026-11-27")]
+    docs = [_receipt("2026-11-27", number="43933757"), _receipt("2026-11-27", number="43947578")]
+    used: set = set()
+    stats = {"matched": 0}
+    _pair_identical(_pairs(txs, docs), used, stats)
+    assert stats["matched"] == 2
+    assert all(tx.status == "matched" for tx in txs)
+    assert {_confirmed(tx)[0].document_id for tx in txs} == {d.id for d in docs}
+    assert {_confirmed(tx)[0].method for tx in txs} == {"auto_group"}
+
+
+def test_unequal_counts_are_left_to_a_person() -> None:
+    txs = [_movement("2026-11-27")]
+    docs = [_receipt("2026-11-27"), _receipt("2026-11-27")]
+    used: set = set()
+    _pair_identical(_pairs(txs, docs), used, {"matched": 0})
+    assert txs[0].status == "open"
+    assert not used
+
+
+def test_near_date_pass_takes_closest_date_and_never_steals_an_exact_day() -> None:
+    # Movement of the 10th, receipt of the 12th (2 days) and one of the 10th: exact day wins.
+    tx = _movement("2026-11-10")
+    near, exact = _receipt("2026-11-12"), _receipt("2026-11-10")
+    used: set = set()
+    _pair_nearby(_pairs([tx], [near, exact]), used, {"matched": 0})
+    assert tx.status == "matched"
+    assert _confirmed(tx)[0].document_id == exact.id
+    assert _confirmed(tx)[0].method == "auto_near"
+    assert near.id not in used
+
+
+def test_near_date_beyond_three_days_is_not_paired() -> None:
+    tx = _movement("2026-11-10")
+    doc = _receipt("2026-11-15")  # 5 days: outside the window
+    used: set = set()
+    _pair_nearby(_pairs([tx], [doc]), used, {"matched": 0})
+    assert tx.status == "open"
+    assert not used
+    assert score(tx, doc) < AUTO
+
+
+def test_exact_day_survives_the_per_document_cap() -> None:
+    # One 4 EUR receipt of the 30th, with same-amount movements of the days around it:
+    # every one scores 1.0, the exact day must still be kept among the best three.
+    from justif_api.bank.matching import PER_DOCUMENT, _best_per_document
+
+    doc = _receipt("2026-04-30")
+    txs = [
+        _movement(d) for d in ("2026-04-28", "2026-04-29", "2026-05-01", "2026-05-02", "2026-04-30")
+    ]
+    kept = _best_per_document(_pairs(txs, [doc]))
+    assert len(kept) == PER_DOCUMENT
+    assert txs[-1].booking_date == date(2026, 4, 30)
+    assert any(tx is txs[-1] for _sc, tx, _d in kept)

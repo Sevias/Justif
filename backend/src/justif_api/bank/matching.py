@@ -226,16 +226,7 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
             sc = score(tx, doc)
             if sc >= SUGGEST:
                 pairs.append((sc, tx, doc))
-    pairs.sort(key=lambda p: -p[0])
-    # A document with many same-amount movements (a 4 EUR fee...) gets its best few only.
-    per_doc: dict[uuid.UUID, int] = {}
-    best: list[tuple[float, BankTransaction, Document]] = []
-    for pair in pairs:
-        n = per_doc.get(pair[2].id, 0)
-        if n < PER_DOCUMENT:
-            per_doc[pair[2].id] = n + 1
-            best.append(pair)
-    pairs = best
+    pairs = _best_per_document(pairs)
     best_for_tx: dict[uuid.UUID, list[float]] = {}
     best_for_doc: dict[uuid.UUID, list[float]] = {}
     for sc, tx, doc in pairs:
@@ -260,6 +251,12 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
             )
             stats["suggested"] += 1
 
+    # 2b. Same day, same amount (several 4 EUR parking tickets on one day): nothing in the
+    # bank line tells them apart, so equal counts are paired one by one.
+    # 2c. What is left, same amount within three days: the closest date first.
+    _pair_identical(pairs, used_docs, stats)
+    _pair_nearby(pairs, used_docs, stats)
+
     # 3. Transfers that pay back expense reports (suggested: a person confirms).
     owed = _unreimbursed(db, org)
     for tx in open_txs:
@@ -280,6 +277,103 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
             stats["reimbursements"] += 1
     db.commit()
     return stats
+
+
+def _gap(tx: BankTransaction, doc: Document) -> int:
+    d = _doc_date(doc)
+    return abs((tx.booking_date - d).days) if d else 10_000
+
+
+def _best_per_document(
+    pairs: list[tuple[float, BankTransaction, Document]],
+) -> list[tuple[float, BankTransaction, Document]]:
+    """A document with many same-amount movements (a 4 EUR fee...) keeps its best few only.
+
+    Card windows score every day within reach the same (the score is capped at 1), so ties
+    are broken by the closest date: otherwise the same-day movement could be cut away."""
+    ranked = sorted(pairs, key=lambda p: (-p[0], _gap(p[1], p[2]), str(p[1].id)))
+    per_doc: dict[uuid.UUID, int] = {}
+    best: list[tuple[float, BankTransaction, Document]] = []
+    for pair in ranked:
+        n = per_doc.get(pair[2].id, 0)
+        if n < PER_DOCUMENT:
+            per_doc[pair[2].id] = n + 1
+            best.append(pair)
+    return best
+
+
+def _doc_date(doc: Document) -> date | None:
+    value = _field(doc, "date")
+    return date.fromisoformat(value) if value else None
+
+
+def _confirm(tx: BankTransaction, doc: Document, score_: float, method: str) -> None:
+    """Confirm the pair, dropping the suggestions the movement carried."""
+    tx.links = [ln for ln in tx.links if ln.status == "confirmed"]
+    tx.links.append(
+        TransactionLink(document_id=doc.id, status="confirmed", score=score_, method=method)
+    )
+    tx.status, tx.kind = "matched", "payment"
+
+
+def _pair_identical(
+    pairs: list[tuple[float, BankTransaction, Document]],
+    used_docs: set[uuid.UUID],
+    stats: dict[str, int],
+) -> None:
+    """Movements and receipts of the same day and amount, all compatible with each other.
+
+    Only when both sides have the same count: nothing tells identical items apart, so any
+    one-to-one pairing is equally right. Otherwise a person decides, as before."""
+    compatible: set[tuple[uuid.UUID, uuid.UUID]] = set()
+    txs: dict[tuple[date, Decimal], dict[uuid.UUID, BankTransaction]] = {}
+    docs: dict[tuple[date, Decimal], dict[uuid.UUID, Document]] = {}
+    for _sc, tx, doc in pairs:
+        if tx.status != "open" or doc.id in used_docs or _doc_date(doc) != tx.booking_date:
+            continue
+        key = (tx.booking_date, tx.amount)
+        txs.setdefault(key, {})[tx.id] = tx
+        docs.setdefault(key, {})[doc.id] = doc
+        compatible.add((tx.id, doc.id))
+    for key, tmap in txs.items():
+        dmap = docs[key]
+        if len(tmap) != len(dmap):
+            continue
+        if any((t, d) not in compatible for t in tmap for d in dmap):
+            continue
+        by_number = sorted(dmap.values(), key=lambda d: (_field(d, "doc_number") or "", str(d.id)))
+        movements = sorted(tmap.values(), key=lambda t: str(t.id))
+        for tx, doc in zip(movements, by_number, strict=True):
+            _confirm(tx, doc, AUTO, "auto_group")
+            used_docs.add(doc.id)
+            stats["matched"] += 1
+
+
+NEAR_DAYS = 3  # the largest gap between a movement and its receipt, for the second pass
+
+
+def _pair_nearby(
+    pairs: list[tuple[float, BankTransaction, Document]],
+    used_docs: set[uuid.UUID],
+    stats: dict[str, int],
+) -> None:
+    """Same amount, a few days apart, for the movements and receipts still unpaired.
+
+    Closest date first, so an exact-day pair is never taken by a neighbour."""
+    candidates = []
+    for sc, tx, doc in pairs:
+        dd = _doc_date(doc)
+        if dd is None or sc < AUTO:
+            continue
+        gap = abs((tx.booking_date - dd).days)
+        if gap <= NEAR_DAYS:
+            candidates.append((gap, -sc, str(tx.id), tx, doc))
+    for _gap, neg_sc, _id, tx, doc in sorted(candidates, key=lambda c: c[:3]):
+        if tx.status != "open" or doc.id in used_docs:
+            continue
+        _confirm(tx, doc, -neg_sc, "auto_near")
+        used_docs.add(doc.id)
+        stats["matched"] += 1
 
 
 def _unreimbursed(db: Session, org: uuid.UUID) -> list[tuple[Document, Decimal]]:

@@ -29,9 +29,13 @@ class DocRef(BaseModel):
     id: str
     supplier_name: str | None
     date: str | None
-    doc_number: str | None = None  # invoice / ticket number: tells apart same-day, same-amount documents
+    # invoice / ticket number: tells apart same-day, same-amount documents
+    doc_number: str | None = None
     total: str | None
     paid_by: str | None
+    # A card receipt dated after its card's last imported statement: not "without payment" yet.
+    awaiting_statement: bool = False
+    statement_until: str | None = None  # ISO day the card's imported statements reach
 
 
 class Line(BaseModel):
@@ -185,6 +189,13 @@ def _build(db: Session, org: uuid.UUID) -> dict[str, MonthDetail]:
     for block in blocks.values():
         if not block.settled and block.closing:
             month(block.closing).card_unsettled.append(block)
+    # The last day each card's imported statements reach: a receipt after it is not
+    # "without payment" yet, its statement simply is not imported.
+    covered: dict[str, date] = {}
+    for st in statements.values():
+        acc = accounts.get(st.account_id) if st.account_id else None
+        if acc and acc.last4 and st.period_end and st.period_end > covered.get(acc.last4, date.min):
+            covered[acc.last4] = st.period_end
     for doc in docs.values():
         if doc.id in justified_docs:
             continue
@@ -193,6 +204,10 @@ def _build(db: Session, org: uuid.UUID) -> dict[str, MonthDetail]:
             day = date.fromisoformat(ref.date or "")
         except ValueError:
             day = doc.created_at.date()
+        card = next((x.value for x in doc.fields if x.name == "card"), None)
+        if card and day > covered.get(card, date.min):
+            ref.awaiting_statement = True
+            ref.statement_until = covered[card].isoformat() if card in covered else None
         month(day).orphan_docs.append(ref)
     return months
 

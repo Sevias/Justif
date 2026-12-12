@@ -371,13 +371,19 @@ function MonthDetail({ month, summary, prev, next }: { month: string; summary?: 
         ))}
         {d.orphan_docs.map((doc) => (
           <div key={doc.id} className="rc-row">
-            <div className="rc-cell rc-bank muted small">Aucun paiement trouvé</div>
+            <div className="rc-cell rc-bank muted small">{doc.awaiting_statement ? 'Paiement pas encore importé' : 'Aucun paiement trouvé'}</div>
             <div className="rc-right">
               <div className="rc-pair">
                 <div className="rc-cell muted small">—</div>
                 <div className="rc-cell rc-doc">
                   <DocChip doc={doc} />
-                  <span className="muted small">{doc.paid_by === 'personal' ? 'Payé personnellement' : 'Payé en espèces, autre compte ?'}</span>
+                  <span className="muted small">
+                    {doc.awaiting_statement
+                      ? `Relevé de carte pas encore importé${doc.statement_until ? ` (dernier relevé : ${formatDate(doc.statement_until)})` : ''}`
+                      : doc.paid_by === 'personal'
+                        ? 'Payé personnellement'
+                        : 'Payé en espèces, autre compte ?'}
+                  </span>
                 </div>
               </div>
             </div>

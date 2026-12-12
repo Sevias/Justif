@@ -259,6 +259,8 @@ export interface RecDoc {
   doc_number?: string | null
   total: string | null
   paid_by: string | null
+  awaiting_statement?: boolean
+  statement_until?: string | null
 }
 
 export interface RecLine {
