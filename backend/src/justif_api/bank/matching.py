@@ -190,6 +190,24 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
         )
         .values(kind="payment", status="open")
     )
+    # A movement "matched" whose confirmed receipt was deleted since (the link went with it):
+    # it is open again, else it would never be proposed a receipt.
+    db.execute(
+        update(BankTransaction)
+        .where(
+            BankTransaction.organization_id == org,
+            BankTransaction.kind == "payment",
+            BankTransaction.status == "matched",
+            BankTransaction.settles_statement_id.is_(None),
+            ~select(TransactionLink.transaction_id)
+            .where(
+                TransactionLink.transaction_id == BankTransaction.id,
+                TransactionLink.status == "confirmed",
+            )
+            .exists(),
+        )
+        .values(status="open")
+    )
     # Transfers to another company account, and payments that need no receipt (bank fees,
     # a donation), are settled as they are: no receipt is expected for them.
     ibans = {a.id: a.iban for a in accounts.values() if a.iban}

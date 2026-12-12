@@ -442,3 +442,40 @@ def test_full_card_number_is_refused(logged_in: TestClient) -> None:  # noqa: F8
         json={"name": "BIL pro", "kind": "bank", "iban": "lu28 0019 4006 4475 0000"},
     )
     assert ok.json()["iban"] == IBAN
+
+
+def test_movement_is_matched_again_once_its_receipt_is_deleted(
+    logged_in: TestClient,  # noqa: F811
+) -> None:
+    """Deleting a receipt removes its link: the movement must be open again, not stuck matched."""
+    from justif_api.bank.matching import match_organization
+    from justif_api.models import BankTransaction, Document
+
+    org = _org()
+    bank = camt([("2026-11-05", "100.00", "DBIT", "VIR SALAIRE DUPONT")])
+    res = logged_in.post("/api/documents", files=[("files", ("bil.xml", bank, "application/xml"))])
+    assert res.status_code == 201, res.text
+    _import_pending()
+
+    def rematch() -> None:
+        with get_sessionmaker()() as db:
+            match_organization(db, org)
+
+    def state() -> tuple[str, list[str]]:
+        with get_sessionmaker()() as db:
+            tx = db.scalars(select(BankTransaction).where(BankTransaction.amount == -100)).one()
+            return tx.status, [str(ln.document_id) for ln in tx.links if ln.status == "confirmed"]
+
+    first = _doc(org, "Dupont", "2026-11-01", "100.00")
+    rematch()
+    assert state() == ("matched", [str(first)])
+
+    with get_sessionmaker()() as db:
+        db.delete(db.get(Document, first))
+        db.commit()
+    rematch()
+    assert state() == ("open", [])
+
+    second = _doc(org, "Dupont", "2026-11-01", "100.00")
+    rematch()
+    assert state() == ("matched", [str(second)])
