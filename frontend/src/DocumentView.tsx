@@ -192,6 +192,14 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
   const [detailsOpen, setDetailsOpen] = useState(() => detailsToCheck > 0)
   const toCheck = FIELDS.filter((f) => needsCheck(fieldInfo(f.name), f.name)).length
 
+  // Several totals read (one per page): highlighted until a person sets the total.
+  const alternatives = (doc.fields.total_alternatives?.value ?? '').split(', ').filter(Boolean)
+  const ambiguousTotals =
+    validated || doc.fields.total?.method === 'user' || alternatives.length === 0
+      ? []
+      : [doc.fields.total?.value ?? '', ...alternatives].filter(Boolean)
+  const ambiguousSum = ambiguousTotals.reduce((sum, a) => sum + Number(a), 0).toFixed(2)
+
   const zones: Zone[] = [
     ...FIELDS.flatMap((spec) => {
       const f = doc.fields[spec.name]
@@ -491,6 +499,14 @@ function Review({ doc, queue }: { doc: DocumentDetail; queue: Queue }) {
                 : 'Tout semble bon'}{' '}
             · {received}
           </p>
+          {ambiguousTotals.length > 0 && (
+            <p className="warning ambiguous" role="alert">
+              Plusieurs totaux lus sur ce justificatif :{' '}
+              {ambiguousTotals.map((a) => formatAmount(a)).join(' · ')}. Un virement peut payer l’un
+              d’eux, ou leur somme ({formatAmount(ambiguousSum)}). Vérifiez le total avant de le
+              rapprocher.
+            </p>
+          )}
           {doc.source === 'email' && doc.source_detail && <p className="muted small">{doc.source_detail}</p>}
           {doc.paid_on && (
             <p className="paid-note">

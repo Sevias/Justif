@@ -479,3 +479,36 @@ def test_movement_is_matched_again_once_its_receipt_is_deleted(
     second = _doc(org, "Dupont", "2026-11-01", "100.00")
     rematch()
     assert state() == ("matched", [str(second)])
+
+
+def test_document_with_two_totals_is_suggested_never_automatic(
+    logged_in: TestClient,  # noqa: F811
+) -> None:
+    """A payslip read with one total per page: paid in one transfer (the sum) or in one of the
+    two amounts, the pair is a suggestion for a person, never confirmed on its own."""
+    from justif_api.bank.matching import match_organization
+    from justif_api.models import BankTransaction
+
+    org = _org()
+    bank = camt(
+        [
+            ("2026-11-05", "3831.47", "DBIT", "VIR SALAIRE DUPONT"),
+            ("2026-11-20", "2031.47", "DBIT", "VIR SALAIRE DUPONT"),
+        ]
+    )
+    res = logged_in.post("/api/documents", files=[("files", ("bil.xml", bank, "application/xml"))])
+    assert res.status_code == 201, res.text
+    _import_pending()
+    payslip = _doc(org, "Dupont", "2026-11-01", "1800.00", total_alternatives="2031.47")
+
+    with get_sessionmaker()() as db:
+        match_organization(db, org)
+        links = {
+            (float(tx.amount), ln.status, str(ln.document_id))
+            for tx in db.scalars(select(BankTransaction)).all()
+            for ln in tx.links
+        }
+    assert links == {
+        (-3831.47, "suggested", str(payslip)),
+        (-2031.47, "suggested", str(payslip)),
+    }

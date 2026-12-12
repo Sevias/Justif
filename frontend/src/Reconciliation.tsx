@@ -596,6 +596,11 @@ function Hints({ line, doc }: { line: RecLine; doc: RecDoc }) {
     <>
       {doc.processing && <span className="muted small">Lecture…</span>}
       {doc.reference_match && <span className="small ok">n° de référence trouvé</span>}
+      {doc.alternatives?.length ? (
+        <span className="ambiguous small" role="status">
+          Plusieurs totaux : {doc.alternatives.map((a) => formatAmount(a)).join(' · ')}
+        </span>
+      ) : null}
       {doc.total !== null && Number(doc.total) !== -Number(line.amount) && (
         <span className="small error">montant différent</span>
       )}

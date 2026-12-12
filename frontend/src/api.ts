@@ -262,6 +262,7 @@ export interface RecDoc {
   awaiting_statement?: boolean
   statement_until?: string | null
   reference_match?: boolean
+  alternatives?: string[] // other totals read on the document: a person picks
   processing?: boolean
 }
 

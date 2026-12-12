@@ -40,6 +40,8 @@ class DocRef(BaseModel):
     statement_until: str | None = None  # ISO day the card's imported statements reach
     reference_match: bool = False  # its number is written in the movement text
     processing: bool = False  # still being read
+    # Other totals read on the document (one per page): a person must say which was paid
+    alternatives: list[str] = []
 
 
 class Line(BaseModel):
@@ -110,6 +112,7 @@ def _doc_ref(doc: Document) -> DocRef:
         total=f.get("total"),
         paid_by=f.get("paid_by"),
         processing=doc.status in (DocumentStatus.UPLOADED, DocumentStatus.PROCESSING),
+        alternatives=[x for x in (f.get("total_alternatives") or "").split(", ") if x],
     )
 
 

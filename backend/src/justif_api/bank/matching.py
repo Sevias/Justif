@@ -119,18 +119,34 @@ def _same_amount(tx: BankTransaction, doc: Document) -> bool:
     return total is not None and Decimal(total) == -tx.amount
 
 
+def _alternatives(doc: Document) -> list[Decimal]:
+    """The other totals read on the document (one per page, several salaries)."""
+    value = _field(doc, "total_alternatives")
+    return [Decimal(x) for x in value.split(", ")] if value else []
+
+
+def _candidate_amounts(doc: Document) -> set[Decimal]:
+    """The amounts a document with several totals may have been paid with: each total read,
+    and all of them at once (one transfer for the whole document)."""
+    total = Decimal(_field(doc, "total") or 0)
+    alternatives = _alternatives(doc)
+    return {total, *alternatives, total + sum(alternatives, Decimal(0))}
+
+
 def score(tx: BankTransaction, doc: Document) -> float:
     """The amount decides whether a pair is a candidate; the dates and names only rank it.
 
     A date inside its window makes the pair automatic (when it is the only one); a date
-    outside its window, or no date, keeps it a suggestion for a person."""
+    outside its window, or no date, keeps it a suggestion for a person. A document with
+    several totals is never automatic: a person says which amount was paid."""
     card = _field(doc, "card")
     if card and tx.card_last4 and card != tx.card_last4:
         return 0.0
     reference = reference_hit(tx, doc)
-    if not _same_amount(tx, doc):
+    alternatives = _alternatives(doc)
+    if not _same_amount(tx, doc) and not (alternatives and -tx.amount in _candidate_amounts(doc)):
         return REFERENCE_ONLY if reference else 0.0
-    if reference:
+    if reference and not alternatives:
         return 1.0
     s = AMOUNT
     d = _field(doc, "date")
@@ -153,8 +169,8 @@ def score(tx: BankTransaction, doc: Document) -> float:
         s += 0.15
     if _name_hit(_field(doc, "supplier_name"), f"{tx.description} {tx.counterparty or ''}"):
         s += 0.2
-    if not in_window:
-        s = min(s, AUTO - 0.01)  # same amount only: a person decides
+    if not in_window or alternatives:
+        s = min(s, AUTO - 0.01)  # same amount only, or several totals: a person decides
     return min(s, 1.0)
 
 

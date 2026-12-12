@@ -263,6 +263,17 @@ select:focus-visible {
   border-radius: 8px;
 }
 
+/* Several totals read: impossible to miss, the person must pick the amount paid. */
+.warning.ambiguous,
+.ambiguous {
+  color: #93370d;
+  font-weight: 600;
+}
+
+.warning.ambiguous {
+  border: 2px solid #f79009;
+}
+
 /* Upload */
 .upload {
   display: flex;

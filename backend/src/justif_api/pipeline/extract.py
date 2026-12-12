@@ -182,7 +182,9 @@ _PAYMENT_ROW = re.compile(
 _AMOUNT_LENIENT = re.compile(r"(?<![\d.,])(\d{1,5})[.,](\d{2})\d(?![\d.,]|\s*/)")
 
 
-def extract_total(rows: list[Row]) -> tuple[Field, list[Decimal]]:
+def extract_total(rows: list[Row]) -> tuple[Field, list[Decimal], list[Decimal]]:
+    """The total, every amount voted for as a total, and the other strong totals (a document
+    with one total per page: the reader keeps one, the others are alternatives)."""
     votes: dict[Decimal, float] = defaultdict(float)
     boxes: dict[Decimal, Box] = {}
     sources: dict[Decimal, set[int]] = defaultdict(set)
@@ -221,15 +223,23 @@ def extract_total(rows: list[Row]) -> tuple[Field, list[Decimal]]:
     if votes:
         scored = {a: s + 0.1 * min(hits[a] - 1, 3) for a, s in votes.items()}
         best = max(scored, key=lambda a: (scored[a], a))
-        return Field(str(best), min(scored[best], 0.9), "rule", boxes[best]), list(votes)
+        alternatives = sorted(a for a, s in votes.items() if a != best and s >= STRONG_TOTAL)
+        return (
+            Field(str(best), min(scored[best], 0.9), "rule", boxes[best]),
+            list(votes),
+            alternatives,
+        )
     # No total keyword: the most repeated amount, else the largest one. Weak evidence.
     all_amounts = [(a, r) for r in rows for a in amounts_in(r.text) if a > 0]
     if not all_amounts:
-        return Field(None, 0.0), []
+        return Field(None, 0.0), [], []
     repeated = [a for a, n in hits.items() if n >= 2]
     best = max(repeated) if repeated else max(a for a, _ in all_amounts)
     box = next(r.box for a, r in all_amounts if a == best)
-    return Field(str(best), 0.35 if repeated else 0.2, "rule", box), [best]
+    return Field(str(best), 0.35 if repeated else 0.2, "rule", box), [best], []
+
+
+STRONG_TOTAL = 0.5  # a vote this strong for another amount makes the total ambiguous
 
 
 # ------------------------------------------------------------------ VAT lines
@@ -743,8 +753,9 @@ _SALARY_ACCOUNT = re.compile(r"^\W*4714\d*\b|dettes? envers (le|les) (personnel|
 _SALARY_NET = re.compile(r"net a payer|salaire net")
 
 
-def salary_total(rows: list[Row]) -> Field | None:
-    """The amount on the 4714 line, else the net to pay."""
+def salary_total(rows: list[Row]) -> tuple[Field | None, list[Decimal]]:
+    """The amount on the 4714 line, else the net to pay, and the other amounts found there
+    (one per page or employee: a person picks)."""
     for pattern, confidence in ((_SALARY_ACCOUNT, 0.85), (_SALARY_NET, 0.75)):
         found = [
             (max(values), row)
@@ -754,10 +765,11 @@ def salary_total(rows: list[Row]) -> Field | None:
         ]
         if found:
             value, row = found[0]
-            if len({v for v, _ in found}) > 1:
+            others = sorted({v for v, _ in found} - {value})
+            if others:
                 confidence = 0.5  # several employees or months: a person picks
-            return Field(str(value), confidence, "rule", row.box)
-    return None
+            return Field(str(value), confidence, "rule", row.box), others
+    return None, []
 
 
 def extract_category(text: str, doc_type: str | None, hint: SupplierHint | None) -> Field:
@@ -796,7 +808,7 @@ def extract(lines: list[OcrLine], ctx: Context | None = None) -> Extraction:
     rows = group_rows(lines)
     full = fold("\n".join(r.text for r in rows))
 
-    total, total_candidates = extract_total(rows)
+    total, total_candidates, alternatives = extract_total(rows)
     vat_lines = extract_vat_lines(rows)
     reverse = bool(REVERSE_CHARGE.search(full))
     if total.value is not None and (reverse or (not vat_lines and zero_vat_stated(full))):
@@ -817,7 +829,9 @@ def extract(lines: list[OcrLine], ctx: Context | None = None) -> Extraction:
     card = extract_card(rows)
     category = extract_category(full, doc_type.value, hint)
     if category.value == "salary":
-        total = salary_total(rows) or total
+        salary, others = salary_total(rows)
+        if salary is not None:
+            total, alternatives = salary, others
         vat_lines = []  # a salary carries no VAT
     if doc_type.value in ARCHIVE_TYPES:
         # No amount to pay, no expense category: a balance sheet total would only mislead.
@@ -835,4 +849,16 @@ def extract(lines: list[OcrLine], ctx: Context | None = None) -> Extraction:
         "card": card,
         "paid_by": extract_paid_by(card, payment, ctx),
     }
+    # Strong totals that disagree (one per page, several salaries) and no VAT cross-check
+    # that settles them: the reader keeps one and says so, so a person can look.
+    if (
+        alternatives
+        and total.value is not None
+        and total.confidence < 0.8
+        and total.method == "rule"
+    ):
+        total.confidence = min(total.confidence, 0.6)
+        fields["total_alternatives"] = Field(
+            ", ".join(str(a) for a in alternatives), 0.6, "rule", total.box
+        )
     return Extraction(fields, vat_lines)

@@ -80,3 +80,30 @@ def test_payslip_without_account_number_takes_the_net_to_pay() -> None:
         line("Net à payer 2 512,34", 0.1, 0.25, 0.9),
     ]
     assert extract(lines).fields["total"].value == "2512.34"
+
+
+def test_two_page_payslip_keeps_one_total_and_lists_the_other() -> None:
+    lines = [
+        line("Fiche de salaire décembre 2025", 0.1, 0.05, 0.7),
+        line("4714 Dettes envers le personnel", 0.1, 0.25, 0.6),
+        line("1 800,00", 0.7, 0.25, 0.9),
+        # second page, stacked below the first one
+        line("Fiche de salaire décembre 2025 suite", 0.1, 1.05, 0.7),
+        line("4714 Dettes envers le personnel", 0.1, 1.25, 0.6),
+        line("2 031,47", 0.7, 1.25, 0.9),
+    ]
+    found = extract(lines)
+    assert found.fields["category"].value == "salary"
+    assert found.fields["total"].confidence < 0.9  # doubtful: two amounts
+    read = {found.fields["total"].value, *found.fields["total_alternatives"].value.split(", ")}
+    assert read == {"1800.00", "2031.47"}
+
+
+def test_single_total_has_no_alternatives() -> None:
+    lines = [
+        line("Fiche de salaire novembre 2026", 0.1, 0.05, 0.7),
+        line("4714 Dettes envers le personnel", 0.1, 0.25, 0.6),
+        line("2 512,34", 0.7, 0.25, 0.9),
+    ]
+    found = extract(lines)
+    assert "total_alternatives" not in found.fields
