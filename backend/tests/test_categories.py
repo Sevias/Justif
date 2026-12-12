@@ -43,6 +43,9 @@ def test_fiduciary_bill_for_payslips_is_not_a_salary() -> None:
 @pytest.mark.parametrize(
     "text, doc_type",
     [
+        ("Fiche de salaire - contrat de travail CDI - Salaire brut 3 200,00", "payslip"),
+        ("4714 Dettes envers le personnel 2 512,34", "payslip"),
+        ("Bilan au 31 décembre 2025 - 4714 Dettes envers le personnel", "annual_accounts"),
         ("Contrat de bail commercial entre les soussignés", "contract"),
         ("Bilan au 31 décembre 2025 - Compte de profits et pertes", "annual_accounts"),
         ("Déclaration pour l'impôt sur le revenu 2025", "tax_return"),

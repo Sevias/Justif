@@ -263,6 +263,7 @@ DOC_TYPES = {
     "fine": "Amende",
     "statement": "Relevé / extrait",
     "card_slip": "Ticket CB",
+    "payslip": "Fiche de salaire",
     "contract": "Contrat",
     "annual_accounts": "Bilan / comptes annuels",
     "tax_return": "Déclaration d'impôts",

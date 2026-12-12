@@ -646,9 +646,24 @@ def _archive_type(text: str) -> str | None:
     return None
 
 
+def _payslip_title(text: str) -> bool:
+    """A payslip's title and its amounts. "Fiches de salaire" (plural) is what a fiduciary
+    bills for preparing them."""
+    return bool(
+        re.search(r"(fiche|bulletin) de (salaire|paie)(?!s)", text)
+        and re.search(r"salaire (brut|net)|net a payer", text)
+    )
+
+
 def extract_doc_type(text: str) -> Field:
+    # The title first: a payslip may mention the "contrat de travail". The account line
+    # last: annual accounts list the debts to the staff too.
+    if _payslip_title(text):
+        return Field("payslip", 0.8)
     if archive := _archive_type(text):
         return Field(archive, 0.7)
+    if _SALARY_DEBT.search(text):
+        return Field("payslip", 0.7)
     if re.search(r"police", text) and re.search(r"infraction|constat|amende", text):
         return Field("fine", 0.85)
     if re.search(r"note de credit|credit note|facture d'avoir|\bavoir\b|gutschrift", text):
@@ -748,15 +763,14 @@ def salary_total(rows: list[Row]) -> Field | None:
 def extract_category(text: str, doc_type: str | None, hint: SupplierHint | None) -> Field:
     if hint and hint.category:
         return Field(hint.category, 0.88, "memory")
+    if doc_type == "payslip":
+        return Field("salary", 0.85)
     if doc_type == "fine":
         return Field("fines", 0.85)
     if _SALARY_DEBT.search(text):
         return Field("salary", 0.85)
     # A payslip names the social charges it withholds: its title and its amounts decide.
-    # "Fiches de salaire" (plural) is what a fiduciary bills for preparing them.
-    if re.search(r"(fiche|bulletin) de (salaire|paie)(?!s)", text) and re.search(
-        r"salaire (brut|net)|net a payer", text
-    ):
+    if _payslip_title(text):
         return Field("salary", 0.8)
     if doc_type == "statement" and re.search(r"ccss|cotisation", text):
         return Field("social_charges", 0.8)

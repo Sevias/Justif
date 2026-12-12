@@ -348,7 +348,7 @@ def _plan_doc(
             )
         )
 
-    if category == "salary":
+    if category == "salary" or doc_type == "payslip":
         an.append(
             Anomaly(
                 "salary",

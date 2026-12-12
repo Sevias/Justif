@@ -67,6 +67,7 @@ def test_salary_amount_is_the_one_owed_to_the_employee_account_4714() -> None:
         line("3 650,00", 0.7, 0.35, 0.9),
     ]
     found = extract(lines)
+    assert found.fields["doc_type"].value == "payslip"
     assert found.fields["category"].value == "salary"
     assert found.fields["total"].value == "2512.34"
     assert found.vat_lines == []
