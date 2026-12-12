@@ -11,7 +11,7 @@ import {
 } from './api.ts'
 import BankDetail from './BankDetail.tsx'
 import { parseBankText } from './bankText.ts'
-import { formatAmount, formatDate, openDocument } from './route.ts'
+import { ARCHIVE_TYPES, formatAmount, formatDate, openDocument } from './route.ts'
 
 type Tab = 'open' | 'matched' | 'ignored'
 
@@ -58,7 +58,7 @@ export default function Bank() {
   const accountName = (id: string) => accounts.data?.find((a) => a.id === id)?.name ?? 'Compte'
   // Paid by the company, but no movement found: paid from another account, or missing.
   const unpaid = (documents.data ?? []).filter(
-    (d) => d.status === 'validated' && d.paid_by !== 'personal' && !d.paid_on && d.total,
+    (d) => d.status === 'validated' && d.paid_by !== 'personal' && !d.paid_on && d.total && !ARCHIVE_TYPES.has(d.doc_type ?? ''),
   )
 
   return (
@@ -391,7 +391,7 @@ function DocPicker({
       .replace(/\p{Diacritic}/gu, '')
       .toLowerCase()
   const list = documents
-    .filter((d) => d.total && !d.paid_on && d.status !== 'failed')
+    .filter((d) => d.total && !d.paid_on && d.status !== 'failed' && !ARCHIVE_TYPES.has(d.doc_type ?? ''))
     .filter((d) => !q || norm(`${d.supplier_name ?? ''} ${d.total}`).includes(norm(q)))
     .map((d) => ({
       d,

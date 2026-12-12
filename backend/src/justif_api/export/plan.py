@@ -27,7 +27,12 @@ from justif_api.models import (
     Organization,
     TransactionLink,
 )
-from justif_api.pipeline.rules import CATEGORIES, PAYMENT_METHODS, REVERSE_CHARGE
+from justif_api.pipeline.rules import (
+    ARCHIVE_TYPES,
+    CATEGORIES,
+    PAYMENT_METHODS,
+    REVERSE_CHARGE,
+)
 from justif_api.split import amounts
 
 CENT = Decimal("0.01")
@@ -278,7 +283,7 @@ def build_plan(
     docs: list[PlanDoc] = []
     for doc in candidates:
         f = _fields(doc)
-        if f.get("doc_type") == "statement":
+        if f.get("doc_type") == "statement" or f.get("doc_type") in ARCHIVE_TYPES:
             continue
         day = _date(f.get("date"))
         if day is not None and not start <= day <= end:

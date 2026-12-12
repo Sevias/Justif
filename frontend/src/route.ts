@@ -79,6 +79,9 @@ export function setFilters(filters: Filters) {
   window.location.replace(query ? `#/?${query}` : '#/')
 }
 
+/** Kept for the records: never paired with a payment nor counted in the totals. */
+export const ARCHIVE_TYPES = new Set(['contract', 'annual_accounts', 'tax_return'])
+
 export const PROCESSING = new Set(['uploaded', 'processing'])
 
 export const STATUS_LABELS: Record<string, string> = {

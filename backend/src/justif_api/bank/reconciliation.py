@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, selectinload
 from justif_api.auth import Authenticated, DbSession
 from justif_api.bank.matching import reference_hit
 from justif_api.models import Account, BankTransaction, Document, DocumentStatus, Statement
+from justif_api.pipeline.rules import ARCHIVE_TYPES
 
 router = APIRouter(prefix="/bank/reconciliation", tags=["bank"])
 
@@ -211,6 +212,8 @@ def _build(db: Session, org: uuid.UUID) -> dict[str, MonthDetail]:
         unreadable = doc.status in (DocumentStatus.FAILED, DocumentStatus.DUPLICATE)
         if unreadable or doc.id in justified_docs:
             continue
+        if any(x.name == "doc_type" and x.value in ARCHIVE_TYPES for x in doc.fields):
+            continue  # a record, not a receipt waiting for its payment
         ref = _doc_ref(doc)
         try:
             day = date.fromisoformat(ref.date or "")

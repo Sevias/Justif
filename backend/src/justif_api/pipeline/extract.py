@@ -16,6 +16,7 @@ from typing import Any
 from justif_api.pipeline.ocr import OcrLine
 from justif_api.pipeline.rules import (
     ALL_RATES,
+    ARCHIVE_TYPES,
     CATEGORIES,
     REVERSE_CHARGE,
     valid_vat_number,
@@ -619,7 +620,35 @@ def extract_doc_number(rows: list[Row]) -> Field:
 # ------------------------------------------------------ type, payment, currency
 
 
+def _archive_type(text: str) -> str | None:
+    """Records, told apart by their title. An invoice that mentions one (a fiduciary's fee
+    for the annual accounts, an insurance "contrat") is still an invoice."""
+    if re.search(r"facture|invoice|honoraires|ticket de caisse", text):
+        return None
+    if re.search(
+        r"declaration (pour l.|de l.|d.)?impot|declaration fiscale|declaration (de )?(la )?tva|"
+        r"declaration.{0,40}modele (100|500)",
+        text,
+    ):
+        return "tax_return"
+    if re.search(
+        r"bilan (au|de l.exercice|annuel|comptable)|comptes annuels|"
+        r"compte de profits et pertes|compte de resultat",
+        text,
+    ):
+        return "annual_accounts"
+    if re.search(
+        r"contrat de (bail|travail|prestation|service|location|pret|maintenance)|"
+        r"entre les soussignes|il a ete convenu",
+        text,
+    ):
+        return "contract"
+    return None
+
+
 def extract_doc_type(text: str) -> Field:
+    if archive := _archive_type(text):
+        return Field(archive, 0.7)
     if re.search(r"police", text) and re.search(r"infraction|constat|amende", text):
         return Field("fine", 0.85)
     if re.search(r"note de credit|credit note|facture d'avoir|\bavoir\b|gutschrift", text):
@@ -776,6 +805,9 @@ def extract(lines: list[OcrLine], ctx: Context | None = None) -> Extraction:
     if category.value == "salary":
         total = salary_total(rows) or total
         vat_lines = []  # a salary carries no VAT
+    if doc_type.value in ARCHIVE_TYPES:
+        # No amount to pay, no expense category: a balance sheet total would only mislead.
+        total, category, vat_lines = Field(None, 0.0), Field(None, 0.0), []
     fields = {
         "doc_type": doc_type,
         "supplier_name": supplier_name,

@@ -40,6 +40,7 @@ from justif_api.models import (
     Statement,
     TransactionLink,
 )
+from justif_api.pipeline.rules import ARCHIVE_TYPES
 from justif_api.split import amounts
 
 AMOUNT = 0.6  # same amount to the cent: the main clue
@@ -169,7 +170,11 @@ def _candidates(db: Session, org: uuid.UUID) -> list[Document]:
             Document.id.not_in(linked),
         )
     ).all()
-    return [d for d in docs if _field(d, "paid_by") != "personal"]
+    return [
+        d
+        for d in docs
+        if _field(d, "paid_by") != "personal" and _field(d, "doc_type") not in ARCHIVE_TYPES
+    ]
 
 
 def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
@@ -441,6 +446,8 @@ def _unreimbursed(db: Session, org: uuid.UUID) -> list[tuple[Document, Decimal]]
     ).all()
     out = []
     for d in docs:
+        if _field(d, "doc_type") in ARCHIVE_TYPES:
+            continue
         owed = amounts(d)["owed_to_me"]
         if owed:
             out.append((d, owed))

@@ -263,8 +263,15 @@ DOC_TYPES = {
     "fine": "Amende",
     "statement": "Relevé / extrait",
     "card_slip": "Ticket CB",
+    "contract": "Contrat",
+    "annual_accounts": "Bilan / comptes annuels",
+    "tax_return": "Déclaration d'impôts",
     "other": "Autre",
 }
+
+# Kept for the company's records: they justify no payment, so they are never paired with a
+# movement, exported as a purchase or counted in the totals.
+ARCHIVE_TYPES = frozenset({"contract", "annual_accounts", "tax_return"})
 
 PAYMENT_METHODS = {
     "card": "Carte",

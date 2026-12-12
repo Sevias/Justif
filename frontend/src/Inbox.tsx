@@ -4,7 +4,7 @@ import { type DocumentSummary, type MailLog, type Options, api, pageUrl } from '
 import FilterBar, { type FacetSpec } from './FilterBar.tsx'
 import Scanner, { type ScannerHandle } from './Scanner.tsx'
 import { type FacetKey, type Filters, NONE, add, facetValue, matches, monthLabel } from './filters.ts'
-import { PROCESSING, STATUS_LABELS, formatAmount, formatDate, openDocument, setFilters } from './route.ts'
+import { ARCHIVE_TYPES, PROCESSING, STATUS_LABELS, formatAmount, formatDate, openDocument, setFilters } from './route.ts'
 
 const STATUS_FILTER_LABELS: Record<string, string> = {
   needs_review: 'À vérifier',
@@ -61,7 +61,7 @@ export default function Inbox({ filters }: { filters: Filters }) {
 
   const all = documents.data ?? []
   const shown = all.filter((d) => matches(d, filters))
-  const sum = shown.reduce((t, d) => t + (d.total && (d.currency ?? 'EUR') === 'EUR' ? Number(d.total) : 0), 0)
+  const sum = shown.reduce((t, d) => t + (!ARCHIVE_TYPES.has(d.doc_type ?? '') && d.total && (d.currency ?? 'EUR') === 'EUR' ? Number(d.total) : 0), 0)
   const label = (key: FacetKey, v: string) => facets.find((f) => f.key === key)!.labelOf(v)
   const pick = (key: FacetKey, v: string) => setFilters(add(filters, key, v))
 
@@ -478,7 +478,7 @@ function CardsView({ docs, label, pick }: { docs: DocumentSummary[]; label: Labe
     <>
       {keys.map((m) => {
         const items = groups.get(m)!
-        const sum = items.reduce((t, d) => t + (d.total ? Number(d.total) : 0), 0)
+        const sum = items.reduce((t, d) => t + (d.total && !ARCHIVE_TYPES.has(d.doc_type ?? '') ? Number(d.total) : 0), 0)
         const todo = items.filter((d) => d.status === 'needs_review').length
         return (
           <section key={m} className="month-group" aria-label={monthLabel(m)}>

@@ -2,7 +2,7 @@
 
 import pytest
 
-from justif_api.pipeline.extract import extract_category, fold
+from justif_api.pipeline.extract import extract_category, extract_doc_type, fold
 from justif_api.pipeline.rules import CATEGORY_BY_KEY
 
 
@@ -38,3 +38,17 @@ def test_payslip_wins_over_the_social_charges_it_lists() -> None:
 def test_fiduciary_bill_for_payslips_is_not_a_salary() -> None:
     bill = "Fiduciaire - honoraires fiches de salaire, net à payer 120,00"
     assert extract_category(fold(bill), "invoice", None).value == "accounting_fees"
+
+
+@pytest.mark.parametrize(
+    "text, doc_type",
+    [
+        ("Contrat de bail commercial entre les soussignés", "contract"),
+        ("Bilan au 31 décembre 2025 - Compte de profits et pertes", "annual_accounts"),
+        ("Déclaration pour l'impôt sur le revenu 2025", "tax_return"),
+        ("Déclaration de TVA annuelle 2025", "tax_return"),
+        ("Facture n° 12 - Fiduciaire, établissement des comptes annuels", "invoice"),
+    ],
+)
+def test_records_are_told_apart_by_their_title(text: str, doc_type: str) -> None:
+    assert extract_doc_type(fold(text)).value == doc_type
