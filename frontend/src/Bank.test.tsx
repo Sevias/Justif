@@ -79,3 +79,35 @@ describe('bank', () => {
     expect(await screen.findByText('Indique seulement les 4 derniers chiffres de la carte')).toBeInTheDocument()
   })
 })
+
+describe('bank filters', () => {
+  it('filters the movements of the tab by words, account and direction', async () => {
+    window.location.hash = '#/banque'
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/auth/me')) return json(200, ME)
+      if (url.endsWith('/bank/accounts')) return json(200, ACCOUNTS)
+      if (url.endsWith('/bank/statements')) return json(200, [])
+      if (url.endsWith('/bank/transactions')) return json(200, TXS)
+      if (url.endsWith('/documents')) return json(200, [])
+      return json(404, {})
+    }))
+    renderApp()
+
+    await screen.findByRole('tab', { name: 'À traiter (2)' })
+    expect(screen.getByText('VIREMENT NOTE DE FRAIS')).toBeInTheDocument()
+    expect(screen.getByText('Shell')).toBeInTheDocument()
+
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Rechercher un mouvement' }), 'shell')
+    expect(screen.queryByText('VIREMENT NOTE DE FRAIS')).not.toBeInTheDocument()
+    expect(screen.getByText('Shell')).toBeInTheDocument()
+    expect(screen.getByText('1 sur 2 mouvements')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Effacer les filtres' }))
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Compte des mouvements' }), 'a2')
+    expect(screen.getByText('Aucun mouvement ne correspond aux filtres.')).toBeInTheDocument()
+
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Compte des mouvements' }), 'a1')
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Sens' }), 'in')
+    expect(screen.getByText('Aucun mouvement ne correspond aux filtres.')).toBeInTheDocument()
+  })
+})

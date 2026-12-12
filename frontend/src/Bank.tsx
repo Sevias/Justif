@@ -27,6 +27,102 @@ const FORMATS: Record<Statement['format'], string> = {
   card_pdf: 'Relevé de carte (PDF)',
 }
 
+interface BankFilters {
+  q: string
+  account: string
+  direction: 'all' | 'in' | 'out'
+  from: string
+  to: string
+}
+
+const NO_FILTERS: BankFilters = { q: '', account: '', direction: 'all', from: '', to: '' }
+
+const isFiltered = (f: BankFilters) =>
+  f.q !== '' || f.account !== '' || f.direction !== 'all' || f.from !== '' || f.to !== ''
+
+const foldText = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
+
+function matchesFilters(tx: Transaction, f: BankFilters): boolean {
+  if (f.account && tx.account_id !== f.account) return false
+  const amount = Number(tx.amount)
+  if (f.direction === 'in' && amount <= 0) return false
+  if (f.direction === 'out' && amount >= 0) return false
+  if (f.from && tx.booking_date < f.from) return false
+  if (f.to && tx.booking_date > f.to) return false
+  if (f.q) {
+    // every word typed must appear somewhere in the movement (name, motif, amount)
+    const text = foldText(`${tx.description} ${tx.counterparty ?? ''} ${tx.amount}`)
+    if (!foldText(f.q).split(/\s+/).filter(Boolean).every((w) => text.includes(w))) return false
+  }
+  return true
+}
+
+function BankFilterBar({
+  accounts,
+  filters,
+  onChange,
+  shown,
+  total,
+}: {
+  accounts: Account[]
+  filters: BankFilters
+  onChange: (f: BankFilters) => void
+  shown: number
+  total: number
+}) {
+  const active = isFiltered(filters)
+  return (
+    <div className="filters bank-filters">
+      <div className="filter-row">
+        <label className="search">
+          <input
+            type="search"
+            aria-label="Rechercher un mouvement"
+            placeholder="Nom, motif, montant…"
+            value={filters.q}
+            onChange={(e) => onChange({ ...filters, q: e.target.value })}
+          />
+        </label>
+        <select aria-label="Compte des mouvements" value={filters.account} onChange={(e) => onChange({ ...filters, account: e.target.value })}>
+          <option value="">Tous les comptes</option>
+          {accounts.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Sens"
+          value={filters.direction}
+          onChange={(e) => onChange({ ...filters, direction: e.target.value as BankFilters['direction'] })}
+        >
+          <option value="all">Entrées et sorties</option>
+          <option value="out">Sorties</option>
+          <option value="in">Entrées</option>
+        </select>
+        <label className="muted small">
+          Du{' '}
+          <input type="date" aria-label="Du" value={filters.from} onChange={(e) => onChange({ ...filters, from: e.target.value })} />
+        </label>
+        <label className="muted small">
+          au{' '}
+          <input type="date" aria-label="Au" value={filters.to} onChange={(e) => onChange({ ...filters, to: e.target.value })} />
+        </label>
+        {active && (
+          <button type="button" className="link" onClick={() => onChange(NO_FILTERS)}>
+            Effacer les filtres
+          </button>
+        )}
+      </div>
+      {active && (
+        <p className="muted small" role="status">
+          {shown} sur {total} mouvement{total > 1 ? 's' : ''}
+        </p>
+      )}
+    </div>
+  )
+}
+
 /**
  * Bank and card movements of the company, paired with the documents: what is
  * matched, what needs a confirmation, what has no receipt yet. Accounts and imports.
@@ -47,6 +143,7 @@ export default function Bank() {
   })
   const documents = useQuery({ queryKey: ['documents'], queryFn: api.documents })
   const [tab, setTab] = useState<Tab>('open')
+  const [filters, setFilters] = useState<BankFilters>(NO_FILTERS)
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['bank'] })
     void queryClient.invalidateQueries({ queryKey: ['documents'] })
@@ -54,7 +151,8 @@ export default function Bank() {
 
   const all = txs.data ?? []
   const counts = Object.fromEntries(TABS.map((t) => [t.key, all.filter((x) => x.status === t.key).length]))
-  const shown = all.filter((x) => x.status === tab)
+  const inTab = all.filter((x) => x.status === tab)
+  const shown = inTab.filter((x) => matchesFilters(x, filters))
   const accountName = (id: string) => accounts.data?.find((a) => a.id === id)?.name ?? 'Compte'
   // Paid by the company, but no movement found: paid from another account, or missing.
   const unpaid = (documents.data ?? []).filter(
@@ -101,7 +199,18 @@ export default function Bank() {
               </button>
             ))}
           </div>
-          {shown.length === 0 && <div className="card empty muted">Rien ici.</div>}
+          <BankFilterBar
+            accounts={accounts.data ?? []}
+            filters={filters}
+            onChange={setFilters}
+            shown={shown.length}
+            total={inTab.length}
+          />
+          {shown.length === 0 && (
+            <div className="card empty muted">
+              {isFiltered(filters) ? 'Aucun mouvement ne correspond aux filtres.' : 'Rien ici.'}
+            </div>
+          )}
           <ul className="tx-list">
             {shown.map((tx) => (
               <TxRow
