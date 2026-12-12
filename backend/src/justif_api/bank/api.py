@@ -453,6 +453,8 @@ def reuse_labels(current: Authenticated, db: DbSession) -> list[str]:
             BankTransaction.label.is_not(None),
         )
     ):
+        if label is None:  # the query excludes them; narrows the type for the checker
+            continue
         key = fold(label).strip()
         counts[key] += 1
         spellings[key][label] += 1
