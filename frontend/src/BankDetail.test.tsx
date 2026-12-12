@@ -20,7 +20,7 @@ beforeAll(() => {
 describe('BankDetail', () => {
   it('shows the headline, and the details open in a dialog from the info button', async () => {
     render(<BankDetail description={SALARY} />)
-    expect(screen.getByText('Salaires 05-06-07-08 2026', { selector: '.bank-headline' })).toBeInTheDocument()
+    expect(screen.getByText('Salaires · Stéfanie François', { selector: '.bank-headline' })).toBeInTheDocument()
     const info = screen.getByRole('button', { name: 'Détails du paiement' })
     await userEvent.click(info)
     expect(HTMLDialogElement.prototype.showModal).toHaveBeenCalled()
