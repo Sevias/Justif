@@ -690,11 +690,39 @@ def extract_currency(text: str) -> Field:
     return Field("EUR", 0.6)
 
 
+# The amount of a salary document is what is owed to the employee (PCN account 4714), which
+# is also what the transfer pays: not the gross salary, not the total cost.
+_SALARY_DEBT = re.compile(
+    r"(?<!\d)4714\d*\b.*personnel|dettes? envers (le|les) (personnel|salaries)"
+)
+_SALARY_ACCOUNT = re.compile(r"^\W*4714\d*\b|dettes? envers (le|les) (personnel|salaries)")
+_SALARY_NET = re.compile(r"net a payer|salaire net")
+
+
+def salary_total(rows: list[Row]) -> Field | None:
+    """The amount on the 4714 line, else the net to pay."""
+    for pattern, confidence in ((_SALARY_ACCOUNT, 0.85), (_SALARY_NET, 0.75)):
+        found = [
+            (max(values), row)
+            for row in rows
+            if pattern.search(row.folded)
+            and (values := [abs(a) for a in amounts_in(row.text) if a != 0])
+        ]
+        if found:
+            value, row = found[0]
+            if len({v for v, _ in found}) > 1:
+                confidence = 0.5  # several employees or months: a person picks
+            return Field(str(value), confidence, "rule", row.box)
+    return None
+
+
 def extract_category(text: str, doc_type: str | None, hint: SupplierHint | None) -> Field:
     if hint and hint.category:
         return Field(hint.category, 0.88, "memory")
     if doc_type == "fine":
         return Field("fines", 0.85)
+    if _SALARY_DEBT.search(text):
+        return Field("salary", 0.85)
     # A payslip names the social charges it withholds: its title and its amounts decide.
     # "Fiches de salaire" (plural) is what a fiduciary bills for preparing them.
     if re.search(r"(fiche|bulletin) de (salaire|paie)(?!s)", text) and re.search(
@@ -744,6 +772,10 @@ def extract(lines: list[OcrLine], ctx: Context | None = None) -> Extraction:
     doc_type = extract_doc_type(full)
     payment = extract_payment(full)
     card = extract_card(rows)
+    category = extract_category(full, doc_type.value, hint)
+    if category.value == "salary":
+        total = salary_total(rows) or total
+        vat_lines = []  # a salary carries no VAT
     fields = {
         "doc_type": doc_type,
         "supplier_name": supplier_name,
@@ -753,7 +785,7 @@ def extract(lines: list[OcrLine], ctx: Context | None = None) -> Extraction:
         "total": total,
         "currency": extract_currency(full),
         "payment_method": payment,
-        "category": extract_category(full, doc_type.value, hint),
+        "category": category,
         "card": card,
         "paid_by": extract_paid_by(card, payment, ctx),
     }

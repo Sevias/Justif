@@ -54,3 +54,28 @@ def test_zero_vat_stated_creates_a_zero_vat_line() -> None:
     result = extract(lines)
     [vat] = result.vat_lines
     assert (str(vat.rate), str(vat.base), str(vat.vat)) == ("0", "12.50", "0")
+
+
+def test_salary_amount_is_the_one_owed_to_the_employee_account_4714() -> None:
+    lines = [
+        line("Fiche de salaire novembre 2026", 0.1, 0.05, 0.7),
+        line("Salaire brut", 0.1, 0.15, 0.4),
+        line("3 200,00", 0.7, 0.15, 0.9),
+        line("4714 Dettes envers le personnel", 0.1, 0.25, 0.6),
+        line("2 512,34", 0.7, 0.25, 0.9),
+        line("Total coût employeur", 0.1, 0.35, 0.5),
+        line("3 650,00", 0.7, 0.35, 0.9),
+    ]
+    found = extract(lines)
+    assert found.fields["category"].value == "salary"
+    assert found.fields["total"].value == "2512.34"
+    assert found.vat_lines == []
+
+
+def test_payslip_without_account_number_takes_the_net_to_pay() -> None:
+    lines = [
+        line("Bulletin de paie", 0.1, 0.05, 0.5),
+        line("Salaire brut total 3 200,00", 0.1, 0.15, 0.9),
+        line("Net à payer 2 512,34", 0.1, 0.25, 0.9),
+    ]
+    assert extract(lines).fields["total"].value == "2512.34"

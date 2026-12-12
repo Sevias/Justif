@@ -118,7 +118,7 @@ CATEGORIES: tuple[Category, ...] = (
     Category(
         "salary",
         "Salaire employé",
-        "621 Rémunérations des salariés",
+        "4714 Dettes envers le personnel",
         (
             "fiche de salaire",
             "bulletin de salaire",
