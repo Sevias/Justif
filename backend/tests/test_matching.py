@@ -205,3 +205,30 @@ def test_exact_day_survives_the_per_document_cap() -> None:
     assert len(kept) == PER_DOCUMENT
     assert txs[-1].booking_date == date(2026, 4, 30)
     assert any(tx is txs[-1] for _sc, tx, _d in kept)
+
+
+# ------------------------------------------------ reference number
+
+
+def _numbered(number: str, total: str = "100.00", doc_date: str = "2026-10-01"):
+    fields = {"total": total, "date": doc_date, "doc_type": "invoice", "doc_number": number}
+    return SimpleNamespace(fields=[SimpleNamespace(name=k, value=v) for k, v in fields.items()])
+
+
+def test_reference_number_found_whatever_the_separators() -> None:
+    from justif_api.bank.matching import reference_hit
+
+    tx = _tx("2026-10-10")
+    tx.description = "VIREMENT · Facture FA 2026/0042 merci"
+    assert reference_hit(tx, _numbered("FA2026-0042"))
+    assert not reference_hit(tx, _numbered("FA2026-004"))  # part of a longer number
+    assert not reference_hit(tx, _numbered("2026"))  # too short to mean anything
+    assert not reference_hit(tx, _numbered(""))
+
+
+def test_reference_settles_a_late_payment_but_not_another_amount() -> None:
+    tx = _tx("2027-03-10")
+    tx.description = "Facture 884512"
+    assert score(tx, _numbered("884512")) == 1.0  # five months late: the number is enough
+    assert SUGGEST <= score(tx, _numbered("884512", total="90.00")) < AUTO
+    assert score(tx, _numbered("999999", total="90.00")) == 0.0

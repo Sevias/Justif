@@ -1,8 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
-import { type RecBankLine, type RecCardBlock, type RecDoc, type RecLine, type RecMonthSummary, type RecState, bank } from './api.ts'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { api, type RecBankLine, type RecCardBlock, type RecDoc, type RecLine, type RecMonth, type RecMonthSummary, type RecState, bank } from './api.ts'
 import BankDetail from './BankDetail.tsx'
 import { formatAmount, formatDate, openDocument, setReconciliation } from './route.ts'
+import Scanner, { type ScannerHandle } from './Scanner.tsx'
+
+/** Photograph the receipt of a movement, from its line. */
+const ScanContext = createContext<(line: RecLine) => void>(() => {})
+
+const linesOf = (d: RecMonth): RecLine[] => [
+  ...d.bank.flatMap((b) => [b, ...(b.card?.lines ?? [])]),
+  ...d.card_unsettled.flatMap((b) => b.lines),
+]
 
 /** Order of the bar segments: settled first, what is missing last. */
 const STATES: { key: RecState; label: string }[] = [
@@ -293,7 +302,22 @@ const TODO: RecState[] = ['missing', 'suggested']
 
 function MonthDetail({ month, summary, prev, next }: { month: string; summary?: RecMonthSummary; prev: (() => void) | null; next: (() => void) | null }) {
   const queryClient = useQueryClient()
-  const detail = useQuery({ queryKey: ['rec', month], queryFn: () => bank.reconciliationMonth(month) })
+  const detail = useQuery({
+    queryKey: ['rec', month],
+    queryFn: () => bank.reconciliationMonth(month),
+    // A receipt just photographed is being read: its amount and supplier show up by themselves.
+    refetchInterval: (q) =>
+      q.state.data && linesOf(q.state.data).some((l) => l.docs.some((doc) => doc.processing)) ? 2000 : false,
+  })
+  const scanner = useRef<ScannerHandle>(null)
+  const [scanning, setScanning] = useState<RecLine | null>(null)
+  const scan = (line: RecLine) => {
+    setScanning(line)
+    scanner.current?.start() // in the tap itself, or the browser keeps the camera closed
+  }
+  const refresh = () => {
+    for (const queryKey of [['rec'], ['bank'], ['documents']]) void queryClient.invalidateQueries({ queryKey })
+  }
   // The months on either side are one click away: have them ready.
   useEffect(() => {
     for (const k of [shift(month, -1), shift(month, 1)])
@@ -302,10 +326,7 @@ function MonthDetail({ month, summary, prev, next }: { month: string; summary?: 
   const [onlyTodo, setOnlyTodo] = useState(false)
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['rec'] })
-      void queryClient.invalidateQueries({ queryKey: ['bank'] })
-    },
+    onSuccess: refresh,
   })
   const title = monthLabel(month, true)
   const c = summary ? coverage(summary) : { ok: 0, need: 0 }
@@ -317,7 +338,27 @@ function MonthDetail({ month, summary, prev, next }: { month: string; summary?: 
   const rows = d ? d.bank.filter((b) => (b.card ? blockKeep(b.card) : keep(b))) : []
 
   return (
+    <ScanContext.Provider value={scan}>
     <section className="rc-month" aria-label={title}>
+      <div className={scanning ? 'rc-scan' : undefined}>
+        <Scanner
+          ref={scanner}
+          open={scanning !== null}
+          single
+          title={scanning ? `Justificatif de ${formatAmount(scanning.amount)} du ${formatDate(scanning.date)}` : undefined}
+          onNew={async (file) => {
+            const [got] = await api.upload([file])
+            await bank.link(scanning!.id, [got.id], 'payment')
+            refresh()
+            return got.id
+          }}
+          onAddFace={async (id, file) => {
+            await api.addPage(id, file)
+            refresh()
+          }}
+          onDone={() => setScanning(null)}
+        />
+      </div>
       <div className="rc-month-head card">
         <button type="button" className="rc-nav-btn" aria-label="Mois précédent" disabled={!prev} onClick={prev ?? undefined}>
           ‹
@@ -396,6 +437,7 @@ function MonthDetail({ month, summary, prev, next }: { month: string; summary?: 
       </div>
       )}
     </section>
+    </ScanContext.Provider>
   )
 }
 
@@ -484,16 +526,21 @@ function MissingActions({ line, act, cls }: { line: RecLine; act: Act; cls: stri
   const labels = useQuery({ queryKey: ['bank', 'labels'], queryFn: bank.labels })
   const reason = text.trim()
   const listId = `reasons-${line.id}`
+  const scan = useContext(ScanContext)
   if (!asking)
     return (
       <div className={cls}>
         <strong className="error">Ticket manquant</strong>
+        <button type="button" className="small-btn" onClick={() => scan(line)}>
+          Prendre en photo
+        </button>
         <button type="button" className="link small" onClick={() => setAsking(true)}>
           Pas de ticket attendu
         </button>
         <button type="button" className="link small" onClick={() => act(() => bank.internal(line.id, true))}>
           Transfert interne
         </button>
+        <Restore line={line} act={act} />
       </div>
     )
   return (
@@ -529,20 +576,87 @@ function MissingActions({ line, act, cls }: { line: RecLine; act: Act; cls: stri
   )
 }
 
+/** "Not this one": removed from the movement, and not proposed again. */
+function Reject({ line, doc, act }: { line: RecLine; doc: RecDoc; act: Act }) {
+  return (
+    <button
+      type="button"
+      className="link small rc-reject"
+      aria-label={`Infirmer ${doc.supplier_name ?? 'ce justificatif'}`}
+      title="Ce justificatif ne correspond pas à ce mouvement"
+      onClick={() => act(() => bank.unlink(line.id, doc.id))}
+    >
+      Infirmer
+    </button>
+  )
+}
+
+function Hints({ line, doc }: { line: RecLine; doc: RecDoc }) {
+  return (
+    <>
+      {doc.processing && <span className="muted small">Lecture…</span>}
+      {doc.reference_match && <span className="small ok">n° de référence trouvé</span>}
+      {doc.total !== null && Number(doc.total) !== -Number(line.amount) && (
+        <span className="small error">montant différent</span>
+      )}
+    </>
+  )
+}
+
+function Restore({ line, act }: { line: RecLine; act: Act }) {
+  if (!line.rejected) return null
+  return (
+    <button type="button" className="link small" onClick={() => act(() => bank.restoreRejected(line.id))}>
+      Rétablir {line.rejected > 1 ? `les ${line.rejected} infirmés` : 'l’infirmé'}
+    </button>
+  )
+}
+
 function Justification({ line, act }: { line: RecLine; act: Act }) {
   const cls = `rc-cell rc-doc ${line.state}`
+  // Expense reports paid back by one transfer go together: they add up to it.
+  const together = line.kind === 'reimbursement'
   switch (line.state) {
     case 'justified':
-      return <div className={cls}>{line.doc ? <DocChip doc={line.doc} /> : 'Ticket'}</div>
-    case 'suggested':
+    case 'suggested': {
+      const suggested = line.state === 'suggested'
       return (
         <div className={cls}>
-          {line.doc && <DocChip doc={line.doc} />}
-          <button type="button" className="small-btn" onClick={() => line.doc && act(() => bank.link(line.id, [line.doc!.id], 'payment'))}>
-            Confirmer
-          </button>
+          {suggested && !together && line.docs.length > 1 && (
+            <span className="muted small">{line.docs.length} possibilités</span>
+          )}
+          {line.docs.length === 0 && 'Ticket'}
+          <ul className="rc-docs">
+            {line.docs.map((doc) => (
+              <li key={doc.id}>
+                <DocChip doc={doc} />
+                {!together && <Hints line={line} doc={doc} />}
+                {suggested && !together && (
+                  <button
+                    type="button"
+                    className="small-btn"
+                    onClick={() => act(() => bank.link(line.id, [doc.id], 'payment'))}
+                  >
+                    Confirmer
+                  </button>
+                )}
+                <Reject line={line} doc={doc} act={act} />
+              </li>
+            ))}
+          </ul>
+          {suggested && together && (
+            <button
+              type="button"
+              className="small-btn"
+              onClick={() => act(() => bank.link(line.id, line.docs.map((d) => d.id), 'reimbursement'))}
+            >
+              Confirmer le remboursement
+            </button>
+          )}
+          {suggested && <Restore line={line} act={act} />}
         </div>
       )
+    }
     case 'missing':
       return <MissingActions line={line} act={act} cls={cls} />
     case 'ignored':

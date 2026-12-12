@@ -312,7 +312,7 @@ def test_bank_and_card_reconciliation(logged_in: TestClient) -> None:  # noqa: F
     assert visa["state"] == "card" and visa["card"]["settled"] is True
     card_lines = {ln["description"]: ln for ln in visa["card"]["lines"]}
     assert card_lines["ESSO GAICHEL L-8469"]["state"] == "justified"
-    assert card_lines["ESSO GAICHEL L-8469"]["doc"]["id"] == str(esso)
+    assert card_lines["ESSO GAICHEL L-8469"]["docs"][0]["id"] == str(esso)
     assert card_lines["REMBOURSEMENT AMAZON"]["state"] == "income"
     fees_line = next(b for b in dec["bank"] if b["description"].startswith("FRAIS BANCAIRES"))
     assert fees_line["state"] == "ignored"  # bank fees need no receipt
@@ -322,6 +322,24 @@ def test_bank_and_card_reconciliation(logged_in: TestClient) -> None:  # noqa: F
         m for m in logged_in.get("/api/bank/reconciliation").json() if m["month"] == "2026-12"
     ]
     assert summary["bank"]["card"] == 1 and summary["card"]["justified"] == 2
+
+    # "Not this receipt": removed, and matching again never brings it back.
+    esso_tx = by["ESSO GAICHEL L-8469"]["id"]
+    res = logged_in.delete(f"/api/bank/transactions/{esso_tx}/links/{esso}")
+    assert (res.json()["status"], res.json()["links"]) == ("open", [])
+    logged_in.post("/api/bank/match")
+
+    def esso_line() -> dict:
+        month = logged_in.get("/api/bank/reconciliation/2026-12").json()
+        card = next(b["card"] for b in month["bank"] if b["card"])
+        return next(ln for ln in card["lines"] if ln["id"] == esso_tx)
+
+    line = esso_line()
+    assert (line["state"], line["docs"], line["rejected"]) == ("missing", [], 1)
+    # Changing one's mind brings it back.
+    logged_in.delete(f"/api/bank/transactions/{esso_tx}/rejections")
+    line = esso_line()
+    assert (line["state"], line["rejected"]) == ("justified", 0)
 
     # Bank fees: nothing to expect, labelled by the rule; a transfer can be marked internal.
     fees = by["FRAIS BANCAIRES"]

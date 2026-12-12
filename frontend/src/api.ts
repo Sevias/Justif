@@ -261,6 +261,8 @@ export interface RecDoc {
   paid_by: string | null
   awaiting_statement?: boolean
   statement_until?: string | null
+  reference_match?: boolean
+  processing?: boolean
 }
 
 export interface RecLine {
@@ -269,7 +271,11 @@ export interface RecLine {
   amount: string
   description: string
   state: RecState
-  doc: RecDoc | null
+  /** The confirmed receipts, else every possibility, best first. */
+  docs: RecDoc[]
+  kind?: string
+  /** Documents someone said do not justify this movement. */
+  rejected?: number
   label?: string | null
 }
 
@@ -324,6 +330,8 @@ export const bank = {
     }),
   unlink: (id: string, documentId: string) =>
     request<Transaction>(`/bank/transactions/${id}/links/${documentId}`, { method: 'DELETE' }),
+  restoreRejected: (id: string) =>
+    request<Transaction>(`/bank/transactions/${id}/rejections`, { method: 'DELETE' }),
   ignore: (id: string, ignored: boolean, label?: string) =>
     request<Transaction>(`/bank/transactions/${id}/ignore`, {
       method: 'POST',

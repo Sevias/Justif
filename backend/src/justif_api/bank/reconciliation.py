@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from justif_api.auth import Authenticated, DbSession
+from justif_api.bank.matching import reference_hit
 from justif_api.models import Account, BankTransaction, Document, DocumentStatus, Statement
 
 router = APIRouter(prefix="/bank/reconciliation", tags=["bank"])
@@ -36,6 +37,8 @@ class DocRef(BaseModel):
     # A card receipt dated after its card's last imported statement: not "without payment" yet.
     awaiting_statement: bool = False
     statement_until: str | None = None  # ISO day the card's imported statements reach
+    reference_match: bool = False  # its number is written in the movement text
+    processing: bool = False  # still being read
 
 
 class Line(BaseModel):
@@ -44,7 +47,9 @@ class Line(BaseModel):
     amount: Decimal
     description: str
     state: State
-    doc: DocRef | None  # the confirmed receipt, or the best suggestion
+    docs: list[DocRef]  # the confirmed receipts, else every possibility, best first
+    kind: str = "payment"
+    rejected: int = 0  # documents a person said do not justify it
     label: str | None = None  # why it is accepted without a receipt
 
 
@@ -103,6 +108,7 @@ def _doc_ref(doc: Document) -> DocRef:
         doc_number=f.get("doc_number"),
         total=f.get("total"),
         paid_by=f.get("paid_by"),
+        processing=doc.status in (DocumentStatus.UPLOADED, DocumentStatus.PROCESSING),
     )
 
 
@@ -121,15 +127,12 @@ def _build(db: Session, org: uuid.UUID) -> dict[str, MonthDetail]:
         for d in db.scalars(
             select(Document)
             .options(selectinload(Document.fields))
-            .where(
-                Document.organization_id == org,
-                Document.status.not_in([DocumentStatus.FAILED, DocumentStatus.DUPLICATE]),
-            )
+            .where(Document.organization_id == org)
         )
     }
     txs = db.scalars(
         select(BankTransaction)
-        .options(selectinload(BankTransaction.links))
+        .options(selectinload(BankTransaction.links), selectinload(BankTransaction.rejections))
         .where(BankTransaction.organization_id == org)
         .order_by(BankTransaction.booking_date, BankTransaction.amount)
     ).all()
@@ -138,7 +141,13 @@ def _build(db: Session, org: uuid.UUID) -> dict[str, MonthDetail]:
 
     def line(tx: BankTransaction) -> Line:
         links = sorted(tx.links, key=lambda ln: (ln.status != "confirmed", -ln.score))
-        doc = next((docs[ln.document_id] for ln in links if ln.document_id in docs), None)
+        confirmed = [ln for ln in links if ln.status == "confirmed"]
+        refs = []
+        for ln in confirmed or links:
+            if doc := docs.get(ln.document_id):
+                ref = _doc_ref(doc)
+                ref.reference_match = reference_hit(tx, doc)
+                refs.append(ref)
         justified_docs.update(ln.document_id for ln in tx.links if ln.status == "confirmed")
         return Line(
             id=str(tx.id),
@@ -146,7 +155,9 @@ def _build(db: Session, org: uuid.UUID) -> dict[str, MonthDetail]:
             amount=tx.amount,
             description=tx.description,
             state=_state(tx),
-            doc=_doc_ref(doc) if doc else None,
+            docs=refs,
+            kind=tx.kind,
+            rejected=len(tx.rejections),
             label=tx.label,
         )
 
@@ -197,7 +208,8 @@ def _build(db: Session, org: uuid.UUID) -> dict[str, MonthDetail]:
         if acc and acc.last4 and st.period_end and st.period_end > covered.get(acc.last4, date.min):
             covered[acc.last4] = st.period_end
     for doc in docs.values():
-        if doc.id in justified_docs:
+        unreadable = doc.status in (DocumentStatus.FAILED, DocumentStatus.DUPLICATE)
+        if unreadable or doc.id in justified_docs:
             continue
         ref = _doc_ref(doc)
         try:

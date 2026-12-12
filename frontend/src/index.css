@@ -2014,6 +2014,46 @@ select:focus-visible {
   gap: 0.3rem 0.75rem;
 }
 
+/* Several possible receipts: one under the other */
+.rc-docs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.rc-docs li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.75rem;
+}
+
+.rc-docs li + li {
+  border-top: 1px solid #eaecf0;
+  padding-top: 0.35rem;
+}
+
+.rc-reject {
+  color: #b42318;
+}
+
+/* Photo from a line: the panel sits at the bottom of the screen, the list stays put */
+.rc-scan .scanner {
+  position: fixed;
+  z-index: 20;
+  left: 50%;
+  bottom: 0.75rem;
+  transform: translateX(-50%);
+  width: min(94vw, 32rem);
+  max-height: 80vh;
+  overflow-y: auto;
+  margin: 0;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
+}
+
 .rc-card-head {
   display: flex;
   flex-wrap: wrap;

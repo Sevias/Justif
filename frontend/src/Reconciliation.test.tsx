@@ -23,7 +23,7 @@ const OCTOBER: RecMonth = {
       amount: '-53.96',
       description: 'Monthly Visa payment · 49403627****4810 19/09/2026',
       state: 'card',
-      doc: null,
+      docs: [],
       account: 'Compte ···9500',
       card: {
         statement_id: 's1',
@@ -32,12 +32,12 @@ const OCTOBER: RecMonth = {
         total: '53.96',
         settled: true,
         lines: [
-          { id: 'c1', date: '2026-09-01', amount: '-49.96', description: 'ESSO GAICHEL', state: 'justified', doc: esso },
-          { id: 'c2', date: '2026-09-03', amount: '-4.00', description: 'Indigo Neo PUTEAUX', state: 'missing', doc: null },
+          { id: 'c1', date: '2026-09-01', amount: '-49.96', description: 'ESSO GAICHEL', state: 'justified', docs: [esso] },
+          { id: 'c2', date: '2026-09-03', amount: '-4.00', description: 'Indigo Neo PUTEAUX', state: 'missing', docs: [] },
         ],
       },
     },
-    { id: 't2', date: '2026-10-05', amount: '-20.00', description: 'Charge package', state: 'missing', doc: null, account: 'Compte ···9500', card: null },
+    { id: 't2', date: '2026-10-05', amount: '-20.00', description: 'Charge package', state: 'missing', docs: [], account: 'Compte ···9500', card: null },
   ],
   card_unsettled: [],
   orphan_docs: [{ id: 'd2', supplier_name: 'Cactus', date: '2026-10-12', total: '12.40', paid_by: null }],
@@ -98,14 +98,14 @@ describe('reconciliation', () => {
     expect(await screen.findByText('Carte de crédit ···4810')).toBeInTheDocument()
     expect(screen.getByText(/= débit ✓/)).toBeInTheDocument()
     expect(screen.getByText('1/2 lignes justifiées')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Esso/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Esso/ })).toBeInTheDocument()
     expect(screen.getAllByText('Ticket manquant', { selector: 'strong' })).toHaveLength(2)
     expect(screen.getByRole('button', { name: /Cactus/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Mois suivant' })).toBeDisabled()
 
     // Only what is missing: the justified card line is hidden, the card block stays.
     await userEvent.click(screen.getByRole('button', { name: 'Ce qui manque' }))
-    expect(screen.queryByRole('button', { name: /Esso/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Esso/ })).not.toBeInTheDocument()
     expect(screen.getByText('Indigo Neo PUTEAUX')).toBeInTheDocument()
     // Accepting it without a receipt asks for the reason; the saved reasons are suggested.
     await userEvent.click(screen.getAllByRole('button', { name: 'Pas de ticket attendu' })[0])
@@ -149,5 +149,72 @@ describe('reconciliation', () => {
     await userEvent.click(menuButton)
     await userEvent.click(screen.getByRole('menuitem', { name: 'Mon compte' }))
     expect(window.location.hash).toBe('#/profil')
+  })
+})
+
+describe('receipts of a line', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const month: RecMonth = {
+    month: '2026-10',
+    bank: [
+      {
+        id: 't1',
+        date: '2026-10-05',
+        amount: '-20.00',
+        description: 'VIREMENT FA-2026-01',
+        state: 'suggested',
+        docs: [
+          { id: 'a', supplier_name: 'Alpha', date: '2026-10-01', total: '20.00', paid_by: null },
+          { id: 'b', supplier_name: 'Beta', date: '2026-10-02', total: '25.00', paid_by: null, reference_match: true },
+        ],
+        account: 'Compte',
+        card: null,
+      },
+      { id: 't2', date: '2026-10-06', amount: '-9.00', description: 'PARKING', state: 'missing', docs: [], account: 'Compte', card: null },
+    ],
+    card_unsettled: [],
+    orphan_docs: [],
+  }
+
+  const mock = () =>
+    api((url, init) => {
+      if (url.includes('/bank/reconciliation/')) return json(month)
+      if (url.endsWith('/documents') && init?.method === 'POST') return json([{ id: 'new', duplicate: false }])
+      if (url.includes('/bank/transactions/')) return json({})
+      return null
+    })
+
+  it('lists every possibility, each to confirm or reject', async () => {
+    window.location.hash = '#/reconciliation'
+    const fetchMock = mock()
+    renderApp(fetchMock)
+
+    expect(await screen.findByText('2 possibilités')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Confirmer' })).toHaveLength(2)
+    expect(screen.getByText('n° de référence trouvé')).toBeInTheDocument()
+    expect(screen.getByText('montant différent')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Infirmer Alpha' }))
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/bank/transactions/t1/links/a',
+      expect.objectContaining({ method: 'DELETE' }),
+    )
+  })
+
+  it('photographs a missing receipt from its line and attaches it', async () => {
+    window.location.hash = '#/reconciliation'
+    const fetchMock = mock()
+    renderApp(fetchMock)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Prendre en photo' }))
+    await userEvent.upload(screen.getByTestId('camera-input'), new File(['x'], 't.jpg', { type: 'image/jpeg' }))
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/bank/transactions/t2/link',
+      expect.objectContaining({ body: JSON.stringify({ document_ids: ['new'], kind: 'payment' }) }),
+    )
+    expect(screen.queryByRole('button', { name: 'Ticket suivant' })).not.toBeInTheDocument()
+    expect(window.location.hash).toBe('#/reconciliation')
+    await userEvent.click(screen.getByRole('button', { name: 'Terminer' }))
+    expect(screen.queryByTestId('scanner')).not.toBeInTheDocument()
   })
 })

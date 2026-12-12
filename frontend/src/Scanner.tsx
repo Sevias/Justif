@@ -23,12 +23,17 @@ interface Ticket {
 export default function Scanner({
   ref,
   open,
+  single = false,
+  title,
   onNew,
   onAddFace,
   onDone,
 }: {
   ref?: Ref<ScannerHandle>
   open: boolean
+  /** One document only (the receipt of one movement): pages can be added, not tickets. */
+  single?: boolean
+  title?: string
   onNew: (file: File) => Promise<string>
   onAddFace: (id: string, file: File) => Promise<void>
   onDone: () => void
@@ -92,25 +97,25 @@ export default function Scanner({
   const panel = (
     <div className="scanner card" data-testid="scanner">
       <div className="scanner-head">
-        <strong>
-          Scan · {tickets.length} ticket{tickets.length > 1 ? 's' : ''}
-        </strong>
+        <strong>{title ?? `Scan · ${tickets.length} ticket${tickets.length > 1 ? 's' : ''}`}</strong>
         <button type="button" className="secondary" onClick={onDone} disabled={busy}>
           Terminer
         </button>
       </div>
 
       <div className="scanner-actions">
-        <button type="button" disabled={busy} onClick={() => shoot(null)}>
-          {busy ? 'Envoi…' : tickets.length === 0 ? 'Prendre une photo' : 'Ticket suivant'}
-        </button>
+        {!(single && last) && (
+          <button type="button" disabled={busy} onClick={() => shoot(null)}>
+            {busy ? 'Envoi…' : tickets.length === 0 ? 'Prendre une photo' : 'Ticket suivant'}
+          </button>
+        )}
         {last && (
           <button type="button" className="secondary" disabled={busy} onClick={() => shoot(last.id)}>
             Page suivante du ticket {tickets.length}
           </button>
         )}
       </div>
-      {last && (
+      {last && !single && (
         <p className="muted small">
           « Ticket suivant » = un autre document. « Page suivante » = même document (verso, page 2…).
         </p>

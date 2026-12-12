@@ -18,6 +18,7 @@ from justif_api.models import (
     Account,
     BankTransaction,
     Document,
+    RejectedLink,
     Statement,
     TransactionLink,
 )
@@ -343,6 +344,7 @@ def link_transaction(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Justificatif introuvable")
     keep = set(body.document_ids)
     tx.links = [ln for ln in tx.links if ln.status == "confirmed" or ln.document_id in keep]
+    tx.rejections = [r for r in tx.rejections if r.document_id not in keep]  # changed their mind
     have = {ln.document_id: ln for ln in tx.links}
     for doc_id in keep:
         ln = have.get(doc_id)
@@ -365,13 +367,29 @@ def link_transaction(
 def unlink_transaction(
     tx_id: uuid.UUID, document_id: uuid.UUID, current: Authenticated, db: DbSession
 ) -> TransactionOut:
+    """This document does not justify this movement: remove it and do not propose it again."""
     tx = _get_tx(db, current, tx_id)
-    tx.links = [ln for ln in tx.links if ln.document_id != document_id]
-    if not any(ln.status == "confirmed" for ln in tx.links):
+    if any(ln.document_id == document_id for ln in tx.links):
+        tx.links = [ln for ln in tx.links if ln.document_id != document_id]
+        if all(r.document_id != document_id for r in tx.rejections):
+            tx.rejections.append(RejectedLink(document_id=document_id))
+    if tx.status == "matched" and not any(ln.status == "confirmed" for ln in tx.links):
         tx.status = "open"
         if tx.kind == "reimbursement":
             tx.kind = "payment"
     db.commit()
+    match_organization(db, current.organization.id)  # the next possibility shows up
+    db.refresh(tx)
+    return _tx_out(tx, _docs_for(db, [tx]))
+
+
+@router.delete("/transactions/{tx_id}/rejections")
+def restore_rejected(tx_id: uuid.UUID, current: Authenticated, db: DbSession) -> TransactionOut:
+    """Forget the documents rejected for this movement: they can be proposed again."""
+    tx = _get_tx(db, current, tx_id)
+    tx.rejections = []
+    db.commit()
+    match_organization(db, current.organization.id)
     db.refresh(tx)
     return _tx_out(tx, _docs_for(db, [tx]))
 

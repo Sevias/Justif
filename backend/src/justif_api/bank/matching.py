@@ -8,7 +8,10 @@ Score of a movement / document pair (0..1):
   (payment in advance) or up to two months after it, the closer the better;
   a date outside these windows only keeps the pair as a suggestion;
 - the card's last four digits, when both sides show them;
-- the supplier name found in the movement text.
+- the supplier name found in the movement text;
+- the document's reference number (invoice, ticket) written in the movement text:
+  with the same amount it settles the choice, with another amount it is suggested.
+A pair a person rejected is never proposed again.
 A pair is confirmed automatically when it is clearly the best for both sides,
 otherwise suggested for a person to confirm.
 
@@ -21,6 +24,7 @@ Two special movements:
 import re
 import unicodedata
 import uuid
+from collections import Counter
 from datetime import date, timedelta
 from decimal import Decimal
 from itertools import combinations
@@ -44,6 +48,8 @@ DATE_RANK = 0.05  # closer dates rank higher
 AUTO = 0.8  # confirm without asking from this score
 SUGGEST = 0.45  # the amount alone is enough to suggest a pair
 PER_DOCUMENT = 3  # at most this many suggested movements for one document
+PER_MOVEMENT = 5  # at most this many suggested documents for one movement
+REFERENCE_ONLY = 0.75  # the reference number with another amount: a person decides
 
 
 def fold(s: str) -> str:
@@ -95,17 +101,38 @@ def _field(doc: Document, name: str) -> str | None:
     return next((f.value for f in doc.fields if f.name == name), None)
 
 
+def reference_hit(tx: BankTransaction, doc: Document) -> bool:
+    """The document's number written in the movement text.
+
+    Separators may differ ("FA 2026/0042", "FA2026-0042"), but it must stand on its own, and
+    be long enough with enough digits not to be found by chance."""
+    chars = fold(_field(doc, "doc_number") or "").replace(" ", "")
+    if len(chars) < 5 or sum(c.isdigit() for c in chars) < 4:
+        return False
+    pattern = r"(?<![a-z0-9])" + " ?".join(chars) + r"(?![a-z0-9])"
+    return re.search(pattern, fold(f"{tx.description} {tx.counterparty or ''}")) is not None
+
+
+def _same_amount(tx: BankTransaction, doc: Document) -> bool:
+    total = _field(doc, "total")
+    return total is not None and Decimal(total) == -tx.amount
+
+
 def score(tx: BankTransaction, doc: Document) -> float:
     """The amount decides whether a pair is a candidate; the dates and names only rank it.
 
     A date inside its window makes the pair automatic (when it is the only one); a date
     outside its window, or no date, keeps it a suggestion for a person."""
-    total = _field(doc, "total")
-    if total is None or Decimal(total) != -tx.amount:
+    card = _field(doc, "card")
+    if card and tx.card_last4 and card != tx.card_last4:
         return 0.0
+    reference = reference_hit(tx, doc)
+    if not _same_amount(tx, doc):
+        return REFERENCE_ONLY if reference else 0.0
+    if reference:
+        return 1.0
     s = AMOUNT
     d = _field(doc, "date")
-    card = _field(doc, "card")
     # A card purchase is booked on its day. Anything else (transfer, direct debit,
     # cheque...) can be paid before the document date or weeks after it.
     card_purchase = card is not None or _field(doc, "doc_type") == "card_slip"
@@ -122,8 +149,6 @@ def score(tx: BankTransaction, doc: Document) -> float:
             in_window = True
             s += DATE_OK
     if card and tx.card_last4:
-        if card != tx.card_last4:
-            return 0.0
         s += 0.15
     if _name_hit(_field(doc, "supplier_name"), f"{tx.description} {tx.counterparty or ''}"):
         s += 0.2
@@ -180,7 +205,7 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
 
     open_txs = db.scalars(
         select(BankTransaction)
-        .options(selectinload(BankTransaction.links))
+        .options(selectinload(BankTransaction.links), selectinload(BankTransaction.rejections))
         .where(BankTransaction.organization_id == org, BankTransaction.status == "open")
         .order_by(BankTransaction.booking_date)
     ).all()
@@ -222,7 +247,10 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
     for tx in open_txs:
         if tx.status != "open" or tx.amount >= 0:
             continue
+        rejected = _rejected(tx)
         for doc in docs:
+            if doc.id in rejected:
+                continue
             sc = score(tx, doc)
             if sc >= SUGGEST:
                 pairs.append((sc, tx, doc))
@@ -232,12 +260,22 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
     for sc, tx, doc in pairs:
         best_for_tx.setdefault(tx.id, []).append(sc)
         best_for_doc.setdefault(doc.id, []).append(sc)
+    # Same amount and reference number: only another such pair can contest it.
+    sure = {
+        (tx.id, doc.id)
+        for _sc, tx, doc in pairs
+        if reference_hit(tx, doc) and _same_amount(tx, doc)
+    }
+    sure_txs = Counter(t for t, _ in sure)
+    sure_docs = Counter(d for _, d in sure)
     used_docs: set[uuid.UUID] = set()
     for sc, tx, doc in pairs:
         if tx.status != "open" or doc.id in used_docs:
             continue
         rivals = best_for_tx[tx.id][1:2] + best_for_doc[doc.id][1:2]
         clear = all(sc - r >= 0.15 for r in rivals)
+        if (tx.id, doc.id) in sure:
+            clear = sure_txs[tx.id] == 1 and sure_docs[doc.id] == 1
         if sc >= AUTO and clear:
             tx.links.append(
                 TransactionLink(document_id=doc.id, status="confirmed", score=sc, method="auto")
@@ -245,7 +283,7 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
             tx.status, tx.kind = "matched", "payment"
             used_docs.add(doc.id)
             stats["matched"] += 1
-        elif len([ln for ln in tx.links if ln.status == "suggested"]) < 3:
+        elif len([ln for ln in tx.links if ln.status == "suggested"]) < PER_MOVEMENT:
             tx.links.append(
                 TransactionLink(document_id=doc.id, status="suggested", score=sc, method="auto")
             )
@@ -257,6 +295,11 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
     _pair_identical(pairs, used_docs, stats)
     _pair_nearby(pairs, used_docs, stats)
 
+    # A document that found its movement is no longer a possibility for the others.
+    for tx in open_txs:
+        if tx.status == "open":
+            tx.links = [ln for ln in tx.links if ln.document_id not in used_docs]
+
     # 3. Transfers that pay back expense reports (suggested: a person confirms).
     owed = _unreimbursed(db, org)
     for tx in open_txs:
@@ -265,7 +308,9 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
             continue
         if any(ln.status == "suggested" for ln in tx.links):
             continue
-        found = _subset(owed, -tx.amount, tx.booking_date)
+        rejected = _rejected(tx)
+        allowed = [(d, a) for d, a in owed if d.id not in rejected]
+        found = _subset(allowed, -tx.amount, tx.booking_date)
         if found:
             tx.kind = "reimbursement"
             for doc in found:
@@ -277,6 +322,10 @@ def match_organization(db: Session, org: uuid.UUID) -> dict[str, int]:
             stats["reimbursements"] += 1
     db.commit()
     return stats
+
+
+def _rejected(tx: BankTransaction) -> set[uuid.UUID]:
+    return {r.document_id for r in tx.rejections}
 
 
 def _gap(tx: BankTransaction, doc: Document) -> int:
@@ -291,7 +340,10 @@ def _best_per_document(
 
     Card windows score every day within reach the same (the score is capped at 1), so ties
     are broken by the closest date: otherwise the same-day movement could be cut away."""
-    ranked = sorted(pairs, key=lambda p: (-p[0], _gap(p[1], p[2]), str(p[1].id)))
+    ranked = sorted(
+        pairs,
+        key=lambda p: (-p[0], not reference_hit(p[1], p[2]), _gap(p[1], p[2]), str(p[1].id)),
+    )
     per_doc: dict[uuid.UUID, int] = {}
     best: list[tuple[float, BankTransaction, Document]] = []
     for pair in ranked:

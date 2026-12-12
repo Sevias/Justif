@@ -399,6 +399,7 @@ class BankTransaction(Base):
     links: Mapped[list["TransactionLink"]] = relationship(
         cascade="all, delete-orphan", back_populates="transaction"
     )
+    rejections: Mapped[list["RejectedLink"]] = relationship(cascade="all, delete-orphan")
 
 
 class TransactionLink(Base):
@@ -416,6 +417,19 @@ class TransactionLink(Base):
     score: Mapped[float] = mapped_column(Float)
     method: Mapped[str] = mapped_column(String(20))  # auto | user
     transaction: Mapped[BankTransaction] = relationship(back_populates="links")
+
+
+class RejectedLink(Base):
+    """A document a person said does not justify this movement: never proposed again."""
+
+    __tablename__ = "rejected_link"
+
+    transaction_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("bank_transaction.id", ondelete="CASCADE"), primary_key=True
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("document.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
 
 
 class ExportSettings(Base):
