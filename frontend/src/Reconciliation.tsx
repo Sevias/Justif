@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { type RecBankLine, type RecCardBlock, type RecDoc, type RecLine, type RecMonthSummary, type RecState, bank } from './api.ts'
+import BankDetail from './BankDetail.tsx'
 import { formatAmount, formatDate, openDocument, setReconciliation } from './route.ts'
 
 /** Order of the bar segments: settled first, what is missing last. */
@@ -460,9 +461,7 @@ function Movement({ line }: { line: RecLine }) {
   return (
     <span className="rc-mvt">
       <span className="tx-date">{formatDate(line.date)}</span>
-      <span className="rc-desc" title={line.description}>
-        {line.description || '—'}
-      </span>
+      <BankDetail description={line.description} className="rc-desc" />
       <span className={`amount ${n > 0 ? 'in' : 'out'}`}>{formatAmount(line.amount)}</span>
     </span>
   )

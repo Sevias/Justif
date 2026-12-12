@@ -2384,3 +2384,58 @@ select:focus-visible {
   color: #b54708;
   font-weight: 600;
 }
+
+/* Bank movement text: headline, ⓘ details (readable on a phone, no hover needed). */
+.bank-detail {
+  white-space: normal;
+  min-width: 0;
+}
+
+.bank-headline-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.bank-headline {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.bank-info-btn {
+  flex: none;
+  border: 0;
+  background: none;
+  padding: 0 0.25rem;
+  font-size: 0.95rem;
+  line-height: 1;
+  color: var(--accent, #1f3a5f);
+  cursor: pointer;
+}
+
+.bank-fields {
+  margin: 0.35rem 0 0;
+  padding: 0.4rem 0.6rem;
+  border-left: 2px solid var(--muted, #888);
+  font-size: 0.85rem;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.bank-fields div {
+  display: grid;
+  grid-template-columns: minmax(6rem, auto) 1fr;
+  gap: 0.5rem;
+}
+
+.bank-fields dt {
+  color: var(--muted, #888);
+}
+
+.bank-fields dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

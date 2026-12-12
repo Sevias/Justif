@@ -9,6 +9,8 @@ import {
   api,
   bank,
 } from './api.ts'
+import BankDetail from './BankDetail.tsx'
+import { parseBankText } from './bankText.ts'
 import { formatAmount, formatDate, openDocument } from './route.ts'
 
 type Tab = 'open' | 'matched' | 'ignored'
@@ -261,10 +263,10 @@ function TxRow({
         <span className="tx-date">{formatDate(tx.booking_date)}</span>
         <span className="tx-desc">
           <strong>{tx.counterparty ?? tx.description.split(' · ')[0]}</strong>
-          <span className="muted small">
+          <div className="muted small">
             {account}
-            {tx.card_last4 && ` · carte ···${tx.card_last4}`} · {tx.description}
-          </span>
+            {tx.card_last4 && ` · carte ···${tx.card_last4}`} · {parseBankText(tx.description).fields.length > 0 ? <BankDetail description={tx.description} /> : tx.description}
+          </div>
         </span>
         <span className={`amount ${out ? 'out' : 'in'}`}>{formatAmount(tx.amount, tx.currency)}</span>
       </div>
