@@ -5,6 +5,7 @@ import getpass
 import os
 import sys
 from collections.abc import Callable
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select
@@ -50,11 +51,18 @@ def main() -> None:
         "clean-images",
         help="Create cleaned images for documents processed before cleanup existed (worker image)",
     )
+    sub.add_parser(
+        "fill-zero-vat",
+        help='Add the 0% VAT line to documents that state "TVA (0%)" (uses the stored OCR)',
+    )
     args = parser.parse_args()
     if args.command == "create-user":
         create_user(args.email, args.org, args.country)
     elif args.command == "clean-images":
         clean_images()
+    elif args.command == "fill-zero-vat":
+        with get_sessionmaker()() as db:
+            print(f"{fill_zero_vat(db)} document(s) mis à jour.")
 
 
 def clean_images() -> None:
@@ -115,6 +123,32 @@ def fill_items(db: Session) -> int:
         page.items = _items(lines, _shown_mapper(np.array(page.transform), src, page))
     db.commit()
     return len(pages)
+
+
+def fill_zero_vat(db: Session) -> int:
+    """VAT line for documents that print "TVA (0%)" and have none. Nothing else is touched:
+    documents are not reprocessed, so edits and statuses stay as they are."""
+    from justif_api.models import Document, VatLine
+    from justif_api.pipeline.extract import fold, zero_vat_stated
+
+    done = 0
+    for doc in db.scalars(select(Document)).unique().all():
+        if doc.vat_lines or doc.pro_split:
+            continue
+        total = next((f.value for f in doc.fields if f.name == "total"), None)
+        if not total:
+            continue
+        text = fold("\n".join(it.get("text", "") for p in doc.pages for it in p.ocr))
+        if not zero_vat_stated(text):
+            continue
+        doc.vat_lines.append(
+            VatLine(
+                position=0, rate=Decimal(0), base=Decimal(total), vat=Decimal(0), confidence=0.7
+            )
+        )
+        done += 1
+    db.commit()
+    return done
 
 
 def fill_cards(db: Session) -> int:

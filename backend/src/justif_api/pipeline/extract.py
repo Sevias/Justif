@@ -255,6 +255,14 @@ _REVERSE_CHARGE = re.compile(
 )
 
 
+# "TVA (0%)" printed on a receipt: the supplier states that no VAT is charged.
+_ZERO_VAT = re.compile(r"\btva\s*\(?\s*0(?:[.,]0+)?\s*%\s*\)?")
+
+
+def zero_vat_stated(folded_text: str) -> bool:
+    return bool(_ZERO_VAT.search(folded_text))
+
+
 def extract_vat_lines(rows: list[Row]) -> list[VatLine]:
     best: dict[Decimal, VatLine] = {}
     for i, row in enumerate(rows):
@@ -615,6 +623,8 @@ def extract_doc_number(rows: list[Row]) -> Field:
 def extract_doc_type(text: str) -> Field:
     if re.search(r"police", text) and re.search(r"infraction|constat|amende", text):
         return Field("fine", 0.85)
+    if re.search(r"note de credit|credit note|facture d'avoir|\bavoir\b|gutschrift", text):
+        return Field("credit_note", 0.7)
     if re.search(r"extrait de compte|releve de compte|cotisations employeur", text):
         return Field("statement", 0.75)
     if re.search(
@@ -712,7 +722,8 @@ def extract(lines: list[OcrLine], ctx: Context | None = None) -> Extraction:
 
     total, total_candidates = extract_total(rows)
     vat_lines = extract_vat_lines(rows)
-    if _REVERSE_CHARGE.search(full) and total.value is not None:
+    reverse = bool(_REVERSE_CHARGE.search(full))
+    if total.value is not None and (reverse or (not vat_lines and zero_vat_stated(full))):
         vat_lines = [VatLine(Decimal(0), Decimal(total.value), Decimal(0), 0.7)]
     reconcile(total, total_candidates, vat_lines)
 

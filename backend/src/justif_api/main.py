@@ -9,6 +9,7 @@ from justif_api import auth, documents, mail, storage, worker
 from justif_api.bank import api as bank
 from justif_api.bank import reconciliation
 from justif_api.db import get_engine
+from justif_api.export import api as export_api
 
 log = logging.getLogger("justif")
 
@@ -37,6 +38,7 @@ api.include_router(documents.router)
 api.include_router(mail.router)
 api.include_router(bank.router)
 api.include_router(reconciliation.router)
+api.include_router(export_api.router)
 
 
 @api.get("/health")

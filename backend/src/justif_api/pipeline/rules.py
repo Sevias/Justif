@@ -246,6 +246,7 @@ ALL_RATES = tuple(sorted({r for rates in VAT_RATES.values() for r in rates}, rev
 DOC_TYPES = {
     "receipt": "Ticket",
     "invoice": "Facture",
+    "credit_note": "Note de crédit",
     "fine": "Amende",
     "statement": "Relevé / extrait",
     "card_slip": "Ticket CB",

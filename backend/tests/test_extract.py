@@ -33,3 +33,24 @@ def test_fuel_receipt_values_printed_below_their_labels() -> None:
     assert total.confidence >= 0.8
     [vat] = result.vat_lines
     assert (str(vat.rate), str(vat.base), str(vat.vat)) == ("17.00", "40.50", "6.88")
+
+
+def test_credit_note_keyword_sets_type() -> None:
+    result = extract(
+        [line("Note de crédit N° 123", 0.1, 0.05, 0.6), line("Total 10.00", 0.1, 0.2, 0.6)]
+    )
+    assert result.fields["doc_type"].value == "credit_note"
+
+
+def test_zero_vat_stated_creates_a_zero_vat_line() -> None:
+    lines = [
+        line("Indigo Neo", 0.1, 0.02, 0.5),
+        line("Date 11/12/2025", 0.1, 0.10, 0.6),
+        line("Total TTC", 0.1, 0.20, 0.4),
+        line("12.50 €", 0.6, 0.20, 0.8),
+        line("TVA (0%)", 0.1, 0.25, 0.4),
+        line("0.00 €", 0.6, 0.25, 0.8),
+    ]
+    result = extract(lines)
+    [vat] = result.vat_lines
+    assert (str(vat.rate), str(vat.base), str(vat.vat)) == ("0", "12.50", "0")

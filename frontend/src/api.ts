@@ -374,3 +374,105 @@ export const api = {
   crop: (id: string, index: number, quad: Point[] | null) =>
     request<void>(`/documents/${id}/pages/${index}/crop`, { method: 'PUT', body: JSON.stringify({ quad }) }),
 }
+
+export interface ExportCategory {
+  key: string
+  label: string
+  hint: string
+}
+
+export interface ExportSettings {
+  account_map: Record<string, string>
+  tax_map: Record<string, string>
+  journal: string
+}
+
+export interface ExportSettingsOut extends ExportSettings {
+  categories: ExportCategory[]
+  rates: string[]
+  columns_verified: boolean
+}
+
+export interface ExportAnomaly {
+  code: string
+  severity: 'error' | 'warning' | 'info'
+  message: string
+}
+
+export interface ExportDoc {
+  id: string
+  date: string | null
+  supplier: string
+  number: string
+  move_type: string
+  currency: string
+  total: string | null
+  regime: string
+  exported_at: string | null
+  excluded: boolean
+  anomalies: ExportAnomaly[]
+}
+
+export interface ExportTotals {
+  ht: string
+  vat: string
+  ttc: string
+  sans_detail_tva: string
+}
+
+export interface ExportPreview {
+  count: number
+  excluded: number
+  totals: Record<string, ExportTotals>
+  anomalies: Record<'error' | 'warning' | 'info', number>
+  documents: ExportDoc[]
+  columns_verified: boolean
+}
+
+export interface ExportBatch {
+  id: string
+  created_at: string
+  period_start: string
+  period_end: string
+  document_count: number
+  include_exported: boolean
+  totals: Record<string, ExportTotals>
+  filename: string
+}
+
+export interface ExportRange {
+  start: string
+  end: string
+  includeExported: boolean
+}
+
+const rangeQuery = (r: ExportRange) =>
+  new URLSearchParams({ start: r.start, end: r.end, include_exported: String(r.includeExported) }).toString()
+
+export const accountingExport = {
+  settings: () => request<ExportSettingsOut>('/export/settings'),
+  saveSettings: (s: ExportSettings) =>
+    request<ExportSettingsOut>('/export/settings', { method: 'PUT', body: JSON.stringify(s) }),
+  preview: (r: ExportRange) => request<ExportPreview>(`/export/preview?${rangeQuery(r)}`),
+  history: () => request<ExportBatch[]>('/export/history'),
+  /** The ZIP, as a blob; `missing` counts files that could not be added. */
+  download: async (r: ExportRange): Promise<{ blob: Blob; filename: string; missing: number }> => {
+    const res = await fetch(`/api/export?${rangeQuery(r)}`, { method: 'POST', credentials: 'same-origin' })
+    if (!res.ok) {
+      let message = `Erreur ${res.status}`
+      try {
+        const body = (await res.json()) as { detail?: unknown }
+        if (typeof body.detail === 'string') message = body.detail
+      } catch {
+        // not JSON
+      }
+      throw new ApiError(res.status, message)
+    }
+    const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1]
+    return {
+      blob: await res.blob(),
+      filename: name ?? 'export-odoo.zip',
+      missing: Number(res.headers.get('X-Missing-Files') ?? 0),
+    }
+  },
+}

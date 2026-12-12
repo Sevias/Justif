@@ -11,6 +11,8 @@ export type Route =
   | { name: 'document'; id: string }
   | { name: 'bank' }
   | { name: 'reconciliation'; from: string | null; to: string | null; month: string | null }
+  | { name: 'export' }
+  | { name: 'export-guide' }
   | { name: 'profile' }
 
 function parse(hash: string): Route {
@@ -18,6 +20,8 @@ function parse(hash: string): Route {
   if (m) return { name: 'document', id: m[1] }
   if (hash.startsWith('#/banque')) return { name: 'bank' }
   if (hash.startsWith('#/reconciliation')) return parseReconciliation(hash)
+  if (hash.startsWith('#/export/aide')) return { name: 'export-guide' }
+  if (hash.startsWith('#/export')) return { name: 'export' }
   if (hash.startsWith('#/profil')) return { name: 'profile' }
   const q = hash.indexOf('?')
   return { name: 'inbox', filters: parseFilters(q >= 0 ? hash.slice(q + 1) : '') }
@@ -60,7 +64,7 @@ export function useRoute(): Route {
 
 export function openDocument(id: string) {
   const h = window.location.hash
-  if (!/^#\/(doc\/|banque|reconciliation|profil)/.test(h)) lastInboxHash = h
+  if (!/^#\/(doc\/|banque|reconciliation|export|profil)/.test(h)) lastInboxHash = h
   window.location.hash = `#/doc/${id}`
 }
 

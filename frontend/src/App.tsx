@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from 'react'
 import { ApiError, type Me, api } from './api.ts'
 import Bank from './Bank.tsx'
 import DocumentView from './DocumentView.tsx'
+import Export from './Export.tsx'
 import Inbox from './Inbox.tsx'
 import Login from './Login.tsx'
+import OdooGuide from './OdooGuide.tsx'
 import ProfilePage from './Profile.tsx'
 import Reconciliation from './Reconciliation.tsx'
 import { goInbox, useRoute } from './route.ts'
@@ -56,6 +58,12 @@ function Shell({ me }: { me: Me }) {
           <a href="#/reconciliation" aria-current={route.name === 'reconciliation' ? 'page' : undefined}>
             Réconciliation
           </a>
+          <a
+            href="#/export"
+            aria-current={route.name === 'export' || route.name === 'export-guide' ? 'page' : undefined}
+          >
+            Export
+          </a>
         </nav>
         <AccountMenu me={me} current={route.name === 'profile'} onLogout={() => logout.mutate()} />
       </header>
@@ -66,6 +74,10 @@ function Shell({ me }: { me: Me }) {
           <Bank />
         ) : route.name === 'reconciliation' ? (
           <Reconciliation from={route.from} to={route.to} month={route.month} />
+        ) : route.name === 'export' ? (
+          <Export />
+        ) : route.name === 'export-guide' ? (
+          <OdooGuide />
         ) : route.name === 'profile' ? (
           <ProfilePage />
         ) : (

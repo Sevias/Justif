@@ -416,3 +416,50 @@ class TransactionLink(Base):
     score: Mapped[float] = mapped_column(Float)
     method: Mapped[str] = mapped_column(String(20))  # auto | user
     transaction: Mapped[BankTransaction] = relationship(back_populates="links")
+
+
+class ExportSettings(Base):
+    """Per-organization mapping used by the accounting export (Odoo)."""
+
+    __tablename__ = "export_settings"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organization.id", ondelete="CASCADE"), primary_key=True
+    )
+    # category key -> Odoo account (code or name, exactly as in the chart of accounts)
+    account_map: Mapped[dict[str, str]] = mapped_column(JSONB, default=dict)
+    # VAT rate ("17.00") -> exact Odoo tax name
+    tax_map: Mapped[dict[str, str]] = mapped_column(JSONB, default=dict)
+    journal: Mapped[str] = mapped_column(String(100), default="")
+
+
+class ExportBatch(Base):
+    """One generated export, kept so already exported documents can be flagged."""
+
+    __tablename__ = "export_batch"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organization.id", ondelete="CASCADE"), index=True
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("user_account.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    period_start: Mapped[date] = mapped_column(Date)
+    period_end: Mapped[date] = mapped_column(Date)
+    document_count: Mapped[int] = mapped_column(Integer)
+    include_exported: Mapped[bool] = mapped_column(default=False)
+    totals: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    filename: Mapped[str] = mapped_column(String(200))
+
+
+class ExportBatchDocument(Base):
+    __tablename__ = "export_batch_document"
+
+    batch_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("export_batch.id", ondelete="CASCADE"), primary_key=True
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("document.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
