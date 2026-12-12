@@ -115,6 +115,18 @@ CATEGORIES: tuple[Category, ...] = (
         "623 Charges sociales",
         ("ccss", "cotisations", "sécurité sociale"),
     ),
+    Category(
+        "salary",
+        "Salaire employé",
+        "621 Rémunérations des salariés",
+        (
+            "fiche de salaire",
+            "bulletin de salaire",
+            "bulletin de paie",
+            "salaire brut",
+            "salaire net",
+        ),
+    ),
     Category("client_gifts", "Cadeaux clients", "6153 Cadeaux à la clientèle", ("cadeau",)),
     Category(
         "reception_events",

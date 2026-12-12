@@ -695,6 +695,12 @@ def extract_category(text: str, doc_type: str | None, hint: SupplierHint | None)
         return Field(hint.category, 0.88, "memory")
     if doc_type == "fine":
         return Field("fines", 0.85)
+    # A payslip names the social charges it withholds: its title and its amounts decide.
+    # "Fiches de salaire" (plural) is what a fiduciary bills for preparing them.
+    if re.search(r"(fiche|bulletin) de (salaire|paie)(?!s)", text) and re.search(
+        r"salaire (brut|net)|net a payer", text
+    ):
+        return Field("salary", 0.8)
     if doc_type == "statement" and re.search(r"ccss|cotisation", text):
         return Field("social_charges", 0.8)
     scores = {}

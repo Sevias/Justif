@@ -343,6 +343,15 @@ def _plan_doc(
             )
         )
 
+    if category == "salary":
+        an.append(
+            Anomaly(
+                "salary",
+                WARNING,
+                "Salaire : ce n'est pas une facture fournisseur, à confirmer avec le comptable",
+            )
+        )
+
     account = settings.account_map.get(category, "")
     if not category:
         an.append(Anomaly("no_category", WARNING, "Catégorie manquante"))
